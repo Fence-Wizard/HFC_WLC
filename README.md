@@ -12,6 +12,7 @@ A local-first wind load calculator designed for fence projects, providing accura
 - **CLI Interface** - Command-line tool for quick calculations
 - **Post Catalog** - Comprehensive catalog of pipe and C-shape posts with Cf factor tables
 - **Local-First** - All calculations run locally, no cloud dependency
+- **Embeddable** - Designed to be embedded inside the Fence Wizard PM Tools and Resources section
 
 ## Requirements
 
@@ -115,6 +116,38 @@ curl -X POST "http://localhost:8000/api/calculate" \
 | `/api/calculate` | POST | JSON wind load calculation |
 | `/api/projects` | GET | List projects (placeholder) |
 
+## Fence Wizard Integration
+
+Windcalc is embedded inside the Fence Wizard application as the
+**PM Tools and Resources** section under the **Estimating** menu (alongside
+Customers). The Fence Wizard frontend renders the wizard via an iframe that
+points at this service's deployed URL.
+
+### Configuring the Fence Wizard side
+
+Set the following environment variable in the Fence Wizard deployment so the
+iframe knows where to load Windcalc from:
+
+```bash
+NEXT_PUBLIC_HFC_WLC_URL=https://hfc-windload-wizard.onrender.com
+```
+
+When the variable is unset, the PM Tools page renders a fallback message and
+a link to the source repository instead of the embedded wizard.
+
+### Configuring this service
+
+Allow the Fence Wizard origin to call `/api/*` endpoints by adding it to the
+`WINDCALC_CORS_ORIGINS` environment variable. The default already includes
+the known production hosts; override per-environment with a JSON list:
+
+```bash
+WINDCALC_CORS_ORIGINS='["https://fence-wizard.onrender.com","https://staging.fencewizard.app"]'
+```
+
+The iframe wizard itself only needs network reachability — no extra CORS
+rules are required for HTML page loads.
+
 ## Configuration
 
 All settings are managed via environment variables (prefix `WINDCALC_`) or a `.env` file:
@@ -125,7 +158,7 @@ All settings are managed via environment variables (prefix `WINDCALC_`) or a `.e
 | `WINDCALC_PORT` | `8000` | Server port |
 | `WINDCALC_STRICT_FOOTING` | `false` | Raise errors instead of warnings for missing footing data |
 | `WINDCALC_REPORT_DIR` | `~/Windload Reports` | Directory for generated PDF reports |
-| `WINDCALC_CORS_ORIGINS` | `["http://localhost:3000", ...]` | Allowed CORS origins |
+| `WINDCALC_CORS_ORIGINS` | `["http://localhost:3000", ...]` | Allowed CORS origins (includes Fence Wizard hosts by default) |
 
 ## Development
 
