@@ -6,6 +6,7 @@ via environment variables prefixed with ``WINDCALC_``.
 Example:
     export WINDCALC_STRICT_FOOTING=true
     export WINDCALC_REPORT_DIR="~/custom_reports"
+    export WINDCALC_CORS_ORIGINS='["https://my-app.example.com"]'
 """
 
 from __future__ import annotations
@@ -36,11 +37,17 @@ class Settings(BaseSettings):
     # File paths
     report_dir: Path = Path.home() / "Windload Reports"
 
-    # CORS origins (comma-separated in env var)
+    # CORS origins (override via WINDCALC_CORS_ORIGINS env var with a JSON list)
+    # Defaults cover local development plus the Fence Wizard frontends that
+    # embed this calculator from the PM Tools and Resources section.
     cors_origins: list[str] = [
         "http://localhost:3000",
         "http://localhost:5173",
         "http://localhost:8000",
+        "https://fence-wizard.onrender.com",
+        "https://fence-wizard.vercel.app",
+        "https://www.fencewizard.app",
+        "https://fencewizard.app",
     ]
 
 
