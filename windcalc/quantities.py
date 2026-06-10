@@ -140,25 +140,23 @@ def compute_segment_quantities(
     term_post = POST_TYPES.get(terminal_post_key or "")
 
     line_footing_dia = footing_diameter_override_in or (
-        line_post.footing_diameter_in if line_post else 10.0
+        (line_post.footing_diameter_in if line_post else None) or 10.0
     )
     line_embed = embedment_override_in or (
-        line_post.footing_embedment_in if line_post else 24.0
+        (line_post.footing_embedment_in if line_post else None) or 24.0
     )
     term_footing_dia = footing_diameter_override_in or (
-        term_post.footing_diameter_in if term_post else 16.0
+        (term_post.footing_diameter_in if term_post else None) or 16.0
     )
     term_embed = embedment_override_in or (
-        term_post.footing_embedment_in if term_post else 36.0
+        (term_post.footing_embedment_in if term_post else None) or 36.0
     )
 
     # Concrete per footing
     concrete_line = _concrete_volume_cf(line_footing_dia, line_embed)
     concrete_term = _concrete_volume_cf(term_footing_dia, term_embed)
 
-    total_concrete = (
-        num_line * concrete_line + special_posts * concrete_term
-    )
+    total_concrete = num_line * concrete_line + special_posts * concrete_term
 
     # Post total lengths (above grade + embedment)
     line_post_len = height_ft + (line_embed / 12.0)

@@ -1,0 +1,180 @@
+{% extends "base.html" %}
+
+{% block title %}Snow Load Results | HFC Construction Calculator{% endblock %}
+
+{% block content %}
+
+{% set st = result.overall_status %}
+<div class="status-banner {% if st == 'GREEN' %}status-green{% elif st == 'YELLOW' %}status-yellow{% else %}status-red{% endif %}">
+  <span class="status-icon" style="font-size: 1.8rem;">
+    {% if st == 'GREEN' %}&#9731;{% elif st == 'YELLOW' %}&#9888;&#65039;{% else %}&#10060;{% endif %}
+  </span>
+  <div class="status-body">
+    {% if st == 'GREEN' %}
+    <h3>Snow Loads Computed</h3>
+    <p>Review the values below and verify the ground snow load with ascehazardtool.org.</p>
+    {% elif st == 'YELLOW' %}
+    <h3>Marginal - Review Carefully</h3>
+    <p>Drift or lateral snow loading is near a limit. Review the warnings below.</p>
+    {% else %}
+    <h3>Exceeds Limits - Action Required</h3>
+    <p>The lateral snow check failed. Increase post size, reduce spacing, or plan drift control.</p>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Summary Tiles -->
+<div class="results-grid">
+  <div class="result-tile">
+    <div class="result-value">{{ "%.0f"|format(result.pg_psf) }}</div>
+    <div class="result-label">Ground Snow p<sub>g</sub></div>
+    <div class="result-unit">psf</div>
+  </div>
+  {% if result.roof %}
+  <div class="result-tile">
+    <div class="result-value">{{ "%.1f"|format(result.roof.ps_psf) }}</div>
+    <div class="result-label">Roof Snow p<sub>s</sub></div>
+    <div class="result-unit">psf</div>
+  </div>
+  <div class="result-tile">
+    <div class="result-value">{{ "%.1f"|format(result.roof.design_uniform_psf) }}</div>
+    <div class="result-label">Design Uniform</div>
+    <div class="result-unit">psf (strength)</div>
+  </div>
+  {% endif %}
+  {% if result.fence_drift %}
+  <div class="result-tile">
+    <div class="result-value">{{ "%.1f"|format(result.fence_drift.total_depth_at_fence_ft) }}</div>
+    <div class="result-label">Snow at Fence</div>
+    <div class="result-unit">ft deep</div>
+  </div>
+  {% endif %}
+  <div class="result-tile">
+    <div class="result-value">{{ "%.1f"|format(result.gamma_pcf) }}</div>
+    <div class="result-label">Snow Density</div>
+    <div class="result-unit">pcf</div>
+  </div>
+</div>
+
+{% if result.roof %}
+<div class="card">
+  <div class="card-header" style="border-bottom: none; margin-bottom: 0; padding-bottom: 0.5rem;">
+    <h2>Roof Snow Loads (ASCE 7-22 &sect;7.3-7.4)</h2>
+  </div>
+  <table class="data-table" style="font-size: 0.88rem;">
+    <tr><td>Exposure Factor C<sub>e</sub></td><td>{{ result.roof.ce }}</td></tr>
+    <tr><td>Thermal Factor C<sub>t</sub></td><td>{{ result.roof.ct }} &mdash; {{ result.roof.thermal_label }}</td></tr>
+    <tr><td>Slope Factor C<sub>s</sub></td><td>{{ result.roof.cs }}</td></tr>
+    <tr><td>Flat Roof Load p<sub>f</sub> = 0.7 C<sub>e</sub> C<sub>t</sub> p<sub>g</sub></td><td><b>{{ "%.1f"|format(result.roof.pf_psf) }} psf</b></td></tr>
+    <tr><td>Sloped Roof Load p<sub>s</sub> = C<sub>s</sub> p<sub>f</sub></td><td><b>{{ "%.1f"|format(result.roof.ps_psf) }} psf</b></td></tr>
+    {% if result.roof.pm_psf is not none %}
+    <tr><td>Minimum Load p<sub>m</sub> (separate case)</td><td>{{ "%.1f"|format(result.roof.pm_psf) }} psf (p<sub>m,max</sub> = {{ "%.0f"|format(result.roof.pm_max_psf) }})</td></tr>
+    {% endif %}
+    {% if result.roof.rain_on_snow_applies %}
+    <tr><td>Rain-on-Snow Surcharge</td><td>{{ "%.0f"|format(result.roof.rain_on_snow_psf) }} psf</td></tr>
+    {% endif %}
+    <tr><td>Balanced Snow Depth</td><td>{{ "%.2f"|format(result.roof.balanced_depth_ft) }} ft</td></tr>
+    <tr><td><b>Design Uniform (strength)</b></td><td><b>{{ "%.1f"|format(result.roof.design_uniform_psf) }} psf</b></td></tr>
+    <tr><td>Design Uniform (ASD, 0.7S)</td><td>{{ "%.1f"|format(result.roof.asd_uniform_psf) }} psf</td></tr>
+  </table>
+</div>
+{% endif %}
+
+{% if result.roof_step_drift %}
+<div class="card">
+  <div class="card-header" style="border-bottom: none; margin-bottom: 0; padding-bottom: 0.5rem;">
+    <h2>Roof-Step Drift (&sect;7.7)</h2>
+  </div>
+  {% if not result.roof_step_drift.drift_required %}
+  <p class="text-sm">Drift loads are not required: h<sub>c</sub>/h<sub>b</sub> &lt; 0.2.</p>
+  {% else %}
+  <table class="data-table" style="font-size: 0.88rem;">
+    <tr><td>Balanced Depth h<sub>b</sub></td><td>{{ "%.2f"|format(result.roof_step_drift.hb_ft) }} ft</td></tr>
+    <tr><td>Clear Height h<sub>c</sub></td><td>{{ "%.2f"|format(result.roof_step_drift.hc_ft) }} ft</td></tr>
+    <tr><td>Leeward h<sub>d</sub></td><td>{{ "%.2f"|format(result.roof_step_drift.hd_leeward_ft) }} ft</td></tr>
+    <tr><td>Windward h<sub>d</sub> (0.75 h<sub>d</sub>)</td><td>{{ "%.2f"|format(result.roof_step_drift.hd_windward_ft) }} ft</td></tr>
+    <tr><td>Governing</td><td>{{ result.roof_step_drift.governing | title }}</td></tr>
+    <tr><td>Design Drift Height</td><td><b>{{ "%.2f"|format(result.roof_step_drift.drift_height_ft) }} ft</b></td></tr>
+    <tr><td>Drift Width</td><td>{{ "%.1f"|format(result.roof_step_drift.drift_width_ft) }} ft</td></tr>
+    <tr><td>Drift Surcharge (peak)</td><td><b>{{ "%.1f"|format(result.roof_step_drift.drift_surcharge_psf) }} psf</b></td></tr>
+    <tr><td>Total at Step (balanced + drift)</td><td><b>{{ "%.1f"|format(result.roof_step_drift.total_at_step_psf) }} psf</b></td></tr>
+  </table>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if result.fence_drift %}
+<div class="card">
+  <div class="card-header" style="border-bottom: none; margin-bottom: 0; padding-bottom: 0.5rem;">
+    <h2>Fence Snow Drift &amp; Lateral Load</h2>
+    <p>Windward drift model with {{ "%.0f"|format(data.fence_upwind_fetch_ft|float) }} ft open fetch (advisory).</p>
+  </div>
+  <table class="data-table" style="font-size: 0.88rem;">
+    <tr><td>Ground Snow Depth</td><td>{{ "%.2f"|format(result.fence_drift.ground_depth_ft) }} ft</td></tr>
+    <tr><td>Drift Height at Fence</td><td>{{ "%.2f"|format(result.fence_drift.surcharge_drift_height_ft) }} ft{% if result.fence_drift.height_limited %} (limited by fence height){% endif %}</td></tr>
+    <tr><td><b>Total Snow Depth at Fence</b></td><td><b>{{ "%.2f"|format(result.fence_drift.total_depth_at_fence_ft) }} ft</b> ({{ "%.0f"|format(result.fence_drift.buried_ratio * 100) }}% of fence height)</td></tr>
+    <tr><td>Drift Width (extent)</td><td>{{ "%.1f"|format(result.fence_drift.drift_width_ft) }} ft</td></tr>
+    <tr><td>Lateral Force</td><td>{{ "%.0f"|format(result.fence_drift.lateral_force_plf) }} lb per ft of fence</td></tr>
+    <tr><td>Moment at Grade</td><td>{{ "%.0f"|format(result.fence_drift.lateral_moment_ftlb_per_ft) }} ft-lb per ft</td></tr>
+    {% if result.fence_drift.lateral_force_per_post_lb is not none %}
+    <tr><td>Per Post @ {{ "%.1f"|format(result.fence_drift.post_spacing_ft) }} ft o.c.</td>
+        <td>{{ "%.0f"|format(result.fence_drift.lateral_force_per_post_lb) }} lb / {{ "%.0f"|format(result.fence_drift.lateral_moment_per_post_ftlb) }} ft-lb</td></tr>
+    {% endif %}
+    {% if result.fence_drift.moment_utilization is not none %}
+    <tr><td>Bending Utilization ({{ result.fence_drift.post_label }})</td>
+        <td class="{% if result.fence_drift.moment_utilization > 1.0 %}color-fail{% elif result.fence_drift.moment_utilization > 0.85 %}color-warn{% else %}color-ok{% endif %}" style="font-weight: 600;">
+          {{ "%.0f"|format(result.fence_drift.moment_utilization * 100) }}% (ASD, 0.7S)
+        </td></tr>
+    {% endif %}
+  </table>
+</div>
+{% endif %}
+
+{% if result.warnings %}
+<div class="card">
+  <div class="card-header" style="border-bottom: none; margin-bottom: 0; padding-bottom: 0.5rem;">
+    <h2>Warnings</h2>
+  </div>
+  {% for w in result.warnings %}
+  <div class="inline-warning">{{ w }}</div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<!-- Download -->
+<div class="card" style="text-align: center;">
+  <form method="post" action="/snow/download" style="margin: 0;">
+    {% for key, value in data.items() %}
+    {% if value is sameas true %}
+    <input type="hidden" name="{{ key }}" value="on" />
+    {% elif value is sameas false %}
+    {% else %}
+    <input type="hidden" name="{{ key }}" value="{{ value }}" />
+    {% endif %}
+    {% endfor %}
+    <button type="submit" class="btn btn-primary btn-lg" style="margin-bottom: 0.75rem;">
+      Download PDF Report
+    </button>
+  </form>
+  <p class="text-muted text-sm" style="margin: 0;">ASCE 7-22 Chapter 7 snow load report for your project file.</p>
+</div>
+
+<!-- Engineering Details -->
+<div class="card">
+  <details>
+    <summary>Engineering Details &amp; Assumptions</summary>
+    <div class="detail-content" style="margin-top: 0.75rem;">
+      <ul style="font-size: 0.82rem; padding-left: 1rem;">
+        {% for a in result.assumptions %}
+        <li style="margin-bottom: 0.3rem;">{{ a }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </details>
+</div>
+
+<div class="text-center mt-2" style="margin-bottom: 1rem;">
+  <a href="/snow" class="btn btn-secondary">&larr; Adjust Inputs</a>
+  <a href="/" class="btn btn-secondary">Wind Calculator</a>
+</div>
+{% endblock %}

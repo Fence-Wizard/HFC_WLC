@@ -47,4 +47,3 @@ def test_concrete_multiple_rows_with_waste():
     assert out.waste_volume_cf > 0
     assert out.total_volume_cf > out.subtotal_volume_cf
     assert out.bags_60lb > 0
-

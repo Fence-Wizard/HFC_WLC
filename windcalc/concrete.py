@@ -84,4 +84,3 @@ def calculate_concrete_estimate(request: ConcreteEstimateInput) -> ConcreteEstim
         assumptions=assumptions,
         warnings=warnings,
     )
-

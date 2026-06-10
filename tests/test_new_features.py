@@ -27,14 +27,16 @@ class TestFenceLengthBsRatio:
         )
         assert inp.aspect_ratio_bs is None
 
-    def test_short_fence_lower_cf(self):
-        """Short fence run (low B/s) should produce lower Cf than long run."""
-        cf_short = compute_cf_solid(3.0)  # B/s = 3
-        cf_long = CF_SOLID_LONG_FENCE  # B/s >= 20
-        assert cf_short < cf_long
+    def test_short_fence_higher_cf(self):
+        """Per ASCE 7-22 Figure 29.3-1 (s/h = 1), Cf INCREASES as the
+        wall gets shorter: 1.40 at B/s = 2 vs 1.30 for long runs."""
+        cf_short = compute_cf_solid(2.0)  # B/s = 2
+        cf_long = CF_SOLID_LONG_FENCE  # B/s >= 10 -> 1.30
+        assert cf_short > cf_long
 
-    def test_short_fence_lower_pressure(self):
-        """Short fence run should produce lower design pressure."""
+    def test_short_fence_higher_pressure(self):
+        """Short fence run should produce higher design pressure
+        (correct reading of the Figure 29.3-1 s/h = 1 row)."""
         long_inp = EstimateInput(
             wind_speed_mph=120,
             height_total_ft=8,
@@ -46,7 +48,7 @@ class TestFenceLengthBsRatio:
         long_out = calculate(long_inp)
         short_out = calculate(short_inp)
 
-        assert short_out.shared.pressure_psf < long_out.shared.pressure_psf
+        assert short_out.shared.pressure_psf > long_out.shared.pressure_psf
 
 
 class TestLiteralValidation:
@@ -99,43 +101,51 @@ class TestLiteralValidation:
 
 class TestYellowStatus:
     def test_green_status_exists(self):
-        out = calculate(EstimateInput(
-            wind_speed_mph=80,
-            height_total_ft=6,
-            post_spacing_ft=6,
-            exposure="C",
-        ))
+        out = calculate(
+            EstimateInput(
+                wind_speed_mph=80,
+                height_total_ft=6,
+                post_spacing_ft=6,
+                exposure="C",
+            )
+        )
         assert out.overall_status in ("GREEN", "YELLOW", "RED")
 
     def test_block_has_spacing_ratio(self):
-        out = calculate(EstimateInput(
-            wind_speed_mph=120,
-            height_total_ft=8,
-            post_spacing_ft=10,
-            exposure="C",
-            line_post_key="2_3_8_SS40",
-        ))
+        out = calculate(
+            EstimateInput(
+                wind_speed_mph=120,
+                height_total_ft=8,
+                post_spacing_ft=10,
+                exposure="C",
+                line_post_key="2_3_8_SS40",
+            )
+        )
         assert out.line.spacing_ratio is not None
         assert out.line.spacing_ratio > 0
 
     def test_block_has_moment_ratio(self):
-        out = calculate(EstimateInput(
-            wind_speed_mph=120,
-            height_total_ft=8,
-            post_spacing_ft=10,
-            exposure="C",
-            line_post_key="2_3_8_SS40",
-        ))
+        out = calculate(
+            EstimateInput(
+                wind_speed_mph=120,
+                height_total_ft=8,
+                post_spacing_ft=10,
+                exposure="C",
+                line_post_key="2_3_8_SS40",
+            )
+        )
         assert out.line.moment_ratio is not None
         assert out.line.moment_ratio > 0
 
     def test_status_is_literal(self):
-        out = calculate(EstimateInput(
-            wind_speed_mph=120,
-            height_total_ft=8,
-            post_spacing_ft=10,
-            exposure="C",
-        ))
+        out = calculate(
+            EstimateInput(
+                wind_speed_mph=120,
+                height_total_ft=8,
+                post_spacing_ft=10,
+                exposure="C",
+            )
+        )
         assert out.line.status in ("GREEN", "YELLOW", "RED")
         assert out.terminal.status in ("GREEN", "YELLOW", "RED")
         assert out.overall_status in ("GREEN", "YELLOW", "RED")
@@ -152,12 +162,15 @@ class TestApiV1:
         async def _test():
             transport = ASGITransport(app=app)
             async with AsyncClient(transport=transport, base_url="http://test") as ac:
-                resp = await ac.post("/api/v1/estimate", json={
-                    "wind_speed_mph": 120,
-                    "height_total_ft": 8,
-                    "post_spacing_ft": 10,
-                    "exposure": "C",
-                })
+                resp = await ac.post(
+                    "/api/v1/estimate",
+                    json={
+                        "wind_speed_mph": 120,
+                        "height_total_ft": 8,
+                        "post_spacing_ft": 10,
+                        "exposure": "C",
+                    },
+                )
                 assert resp.status_code == 200
                 data = resp.json()
                 assert "shared" in data

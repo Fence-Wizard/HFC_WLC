@@ -1,0 +1,310 @@
+{% extends "base.html" %}
+
+{% block title %}Snow Load Calculator | HFC Construction Calculator{% endblock %}
+
+{% block content %}
+<div class="card" style="margin-bottom: 0.9rem;">
+  <div class="calc-mode-switch calc-mode-tabs" role="tablist" aria-label="Calculator mode">
+    <button type="button" class="calc-mode-btn calc-tab-btn" onclick="window.location.href='/'">
+      Wind Load
+    </button>
+    <button type="button" class="calc-mode-btn calc-tab-btn" onclick="window.location.href='/concrete'">
+      Concrete
+    </button>
+    <button type="button" class="calc-mode-btn calc-tab-btn is-active" aria-current="page" onclick="window.location.href='/snow'">
+      Snow Load
+    </button>
+  </div>
+</div>
+
+<form method="post" action="/snow/review" id="snowForm">
+  <div class="card">
+    <div class="card-header">
+      <h2>Snow Load Calculator (ASCE 7-22)</h2>
+      <p>
+        Ground snow, roof snow for canopies and enclosure roofs, drift
+        surcharge, and fence snow-bank assessment.
+      </p>
+    </div>
+
+    {% if errors %}
+    <div style="margin-bottom: 0.75rem;">
+      {% for e in errors %}
+      <div class="inline-warning">{{ e }}</div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <!-- ── Ground snow ──────────────────────────────────────────── -->
+    <h3 style="font-size: 0.95rem; margin: 0.25rem 0 0.6rem;">Ground Snow</h3>
+
+    <div style="display: flex; gap: 1rem; flex-wrap: wrap;">
+      <div class="form-group" style="flex: 1; min-width: 140px;">
+        <label for="zip_code">ZIP Code (optional)</label>
+        <div style="display: flex; gap: 0.5rem;">
+          <input type="text" id="zip_code" name="zip_code" pattern="\d{5}"
+                 value="{{ data.zip_code or '' }}" placeholder="e.g. 14201" style="flex: 1;" />
+          <button type="button" class="btn btn-secondary"
+                  style="white-space: nowrap; padding: 0.5rem 0.75rem; font-size: 0.85rem;"
+                  onclick="lookupGroundSnow()">Auto-fill</button>
+        </div>
+        <span id="snow_lookup_result" class="form-hint" style="display: none;"></span>
+      </div>
+      <div class="form-group" style="flex: 1; min-width: 140px;">
+        <label for="risk_category">Risk Category</label>
+        <select id="risk_category" name="risk_category">
+          {% for rc in ["I", "II", "III", "IV"] %}
+          <option value="{{ rc }}" {% if data.risk_category == rc %}selected{% endif %}>
+            Risk Category {{ rc }}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+
+    <div style="display: flex; gap: 1rem; flex-wrap: wrap;">
+      <div class="form-group" style="flex: 1; min-width: 140px;">
+        <label for="pg_psf">Ground Snow Load p<sub>g</sub> (psf) *</label>
+        <input type="number" id="pg_psf" name="pg_psf" step="1" min="0" max="500"
+               value="{{ data.pg_psf or '' }}" placeholder="e.g. 40" required />
+        <span class="form-hint">
+          ASCE 7-22 strength-level value for the risk category, from
+          <a href="https://ascehazardtool.org" target="_blank" rel="noopener">ascehazardtool.org</a>
+          or project drawings.
+        </span>
+      </div>
+      <div class="form-group" style="flex: 1; min-width: 140px;">
+        <label for="w2">Winter Wind Parameter W<sub>2</sub></label>
+        <input type="number" id="w2" name="w2" step="0.05" min="0.1" max="1.0"
+               value="{{ data.w2 or '0.50' }}" />
+        <span class="form-hint">
+          ASCE 7-22 Fig. 7.6-1. Typical: 0.25-0.45 West/Southeast,
+          0.45-0.65 Midwest/Northeast. Auto-fill sets it from ZIP.
+        </span>
+      </div>
+    </div>
+
+    <!-- ── Fence drift ──────────────────────────────────────────── -->
+    <h3 style="font-size: 0.95rem; margin: 1rem 0 0.6rem;">Fence Snow Drift</h3>
+    <div class="form-group">
+      <label>
+        <input type="checkbox" id="include_fence_drift" name="include_fence_drift"
+               {% if data.include_fence_drift %}checked{% endif %}
+               onchange="toggleSection('fence_section', this.checked)" />
+        Assess snow drift &amp; lateral snow load at the fence
+      </label>
+      <span class="form-hint">
+        Fences act as snow fences - drifting snow banks against them and
+        loads the posts laterally. Recommended in snow country, especially
+        for windscreen / slat / solid fences.
+      </span>
+    </div>
+
+    <div id="fence_section" style="{% if not data.include_fence_drift %}display:none;{% endif %}">
+      <div style="display: flex; gap: 1rem; flex-wrap: wrap;">
+        <div class="form-group" style="flex: 1; min-width: 130px;">
+          <label for="fence_height_ft">Fence Height (ft)</label>
+          <input type="number" id="fence_height_ft" name="fence_height_ft" step="0.5"
+                 min="3" max="50" value="{{ data.fence_height_ft or '' }}" placeholder="e.g. 8" />
+        </div>
+        <div class="form-group" style="flex: 1; min-width: 130px;">
+          <label for="fence_upwind_fetch_ft">Upwind Open Fetch (ft)</label>
+          <input type="number" id="fence_upwind_fetch_ft" name="fence_upwind_fetch_ft"
+                 step="10" min="20" max="5000"
+                 value="{{ data.fence_upwind_fetch_ft or '300' }}" />
+          <span class="form-hint">Open ground upwind feeding the drift (parking lots, fields).</span>
+        </div>
+      </div>
+      <div style="display: flex; gap: 1rem; flex-wrap: wrap;">
+        <div class="form-group" style="flex: 1; min-width: 130px;">
+          <label for="post_spacing_ft">Post Spacing (ft)</label>
+          <input type="number" id="post_spacing_ft" name="post_spacing_ft" step="0.5"
+                 min="1" max="30" value="{{ data.post_spacing_ft or '' }}" placeholder="e.g. 10" />
+        </div>
+        <div class="form-group" style="flex: 2; min-width: 180px;">
+          <label for="post_key">Post (for lateral snow check)</label>
+          <select id="post_key" name="post_key">
+            <option value="none" {% if not data.post_key or data.post_key == 'none' %}selected{% endif %}>
+              Skip post check
+            </option>
+            {% for opt in post_options %}
+            <option value="{{ opt.key }}" {% if data.post_key == opt.key %}selected{% endif %}>
+              {{ opt.label }}
+            </option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Roof snow ────────────────────────────────────────────── -->
+    <h3 style="font-size: 0.95rem; margin: 1rem 0 0.6rem;">Roof Snow (canopies, enclosures, gate structures)</h3>
+    <div class="form-group">
+      <label>
+        <input type="checkbox" id="include_roof" name="include_roof"
+               {% if data.include_roof %}checked{% endif %}
+               onchange="toggleSection('roof_section', this.checked)" />
+        Compute roof snow loads (p<sub>f</sub> / p<sub>m</sub> / p<sub>s</sub>)
+      </label>
+    </div>
+
+    <div id="roof_section" style="{% if not data.include_roof %}display:none;{% endif %}">
+      <div style="display: flex; gap: 1rem; flex-wrap: wrap;">
+        <div class="form-group" style="flex: 1; min-width: 130px;">
+          <label for="terrain">Terrain Category</label>
+          <select id="terrain" name="terrain">
+            {% for t in ["B", "C", "D"] %}
+            <option value="{{ t }}" {% if data.terrain == t %}selected{% endif %}>Terrain {{ t }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-group" style="flex: 1; min-width: 160px;">
+          <label for="roof_exposure">Roof Exposure</label>
+          <select id="roof_exposure" name="roof_exposure">
+            <option value="fully_exposed" {% if data.roof_exposure == 'fully_exposed' %}selected{% endif %}>Fully exposed</option>
+            <option value="partially_exposed" {% if data.roof_exposure == 'partially_exposed' %}selected{% endif %}>Partially exposed</option>
+            <option value="sheltered" {% if data.roof_exposure == 'sheltered' %}selected{% endif %}>Sheltered</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label for="thermal_condition">Thermal Condition</label>
+        <select id="thermal_condition" name="thermal_condition">
+          {% for opt in thermal_options %}
+          <option value="{{ opt.key }}" {% if data.thermal_condition == opt.key %}selected{% endif %}>
+            {{ opt.label }} (Ct = {{ opt.ct }})
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div style="display: flex; gap: 1rem; flex-wrap: wrap;">
+        <div class="form-group" style="flex: 1; min-width: 130px;">
+          <label for="slope_deg">Roof Slope (degrees)</label>
+          <input type="number" id="slope_deg" name="slope_deg" step="0.5" min="0" max="90"
+                 value="{{ data.slope_deg or '0' }}" />
+        </div>
+        <div class="form-group" style="flex: 1; min-width: 130px;">
+          <label for="eave_to_ridge_ft">Eave-to-Ridge W (ft)</label>
+          <input type="number" id="eave_to_ridge_ft" name="eave_to_ridge_ft" step="1" min="1"
+                 value="{{ data.eave_to_ridge_ft or '' }}" placeholder="optional" />
+          <span class="form-hint">Used for the rain-on-snow slope test (W/50).</span>
+        </div>
+        <div class="form-group" style="flex: 1; min-width: 150px; align-self: end;">
+          <label>
+            <input type="checkbox" name="slippery_surface"
+                   {% if data.slippery_surface %}checked{% endif %} />
+            Slippery surface (metal/membrane)
+          </label>
+        </div>
+      </div>
+
+      <details style="margin-top: 0.5rem;">
+        <summary style="font-weight: 600; cursor: pointer;">Roof-Step Drift (lower roof next to taller building)</summary>
+        <div class="detail-content" style="margin-top: 0.75rem;">
+          <div class="form-group">
+            <label>
+              <input type="checkbox" name="include_roof_step_drift"
+                     {% if data.include_roof_step_drift %}checked{% endif %} />
+              Compute drift surcharge at a roof step (Section 7.7)
+            </label>
+          </div>
+          <div style="display: flex; gap: 1rem; flex-wrap: wrap;">
+            <div class="form-group" style="flex: 1; min-width: 130px;">
+              <label for="roof_step_height_ft">Step Height (ft)</label>
+              <input type="number" id="roof_step_height_ft" name="roof_step_height_ft"
+                     step="0.5" min="1" value="{{ data.roof_step_height_ft or '' }}" />
+            </div>
+            <div class="form-group" style="flex: 1; min-width: 130px;">
+              <label for="upper_roof_fetch_ft">Upper Roof Fetch l<sub>u</sub> (ft)</label>
+              <input type="number" id="upper_roof_fetch_ft" name="upper_roof_fetch_ft"
+                     step="5" min="5" value="{{ data.upper_roof_fetch_ft or '' }}" />
+            </div>
+            <div class="form-group" style="flex: 1; min-width: 130px;">
+              <label for="lower_roof_fetch_ft">Lower Roof Fetch (ft)</label>
+              <input type="number" id="lower_roof_fetch_ft" name="lower_roof_fetch_ft"
+                     step="5" min="5" value="{{ data.lower_roof_fetch_ft or '' }}" />
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- ── Project info ─────────────────────────────────────────── -->
+    <details style="margin-top: 1rem;">
+      <summary style="font-weight: 600; cursor: pointer;">Project Info (for the report)</summary>
+      <div class="detail-content" style="margin-top: 0.75rem;">
+        <div class="form-group">
+          <label for="project_name">Project Name</label>
+          <input id="project_name" name="project_name" type="text" value="{{ data.project_name or '' }}" />
+        </div>
+        <div class="form-group">
+          <label for="location">Location</label>
+          <input id="location" name="location" type="text" value="{{ data.location or '' }}" />
+        </div>
+        <div class="form-group">
+          <label for="estimator">Estimator</label>
+          <input id="estimator" name="estimator" type="text" value="{{ data.estimator or '' }}" />
+        </div>
+      </div>
+    </details>
+
+    <div class="info-card" style="margin-top: 1rem;">
+      <strong>About ASCE 7-22 snow loads</strong>
+      <p>
+        Ground snow loads are now <b>strength-level, risk-targeted</b> values
+        published per risk category - they look larger than the old 50-year
+        values because the 1.6 load factor is built in. ASD checks apply 0.7S.
+      </p>
+    </div>
+
+    <div class="btn-group">
+      <button type="submit" class="btn btn-primary btn-lg">Calculate Snow Loads &rarr;</button>
+    </div>
+  </div>
+</form>
+
+<script>
+function toggleSection(id, show) {
+  var el = document.getElementById(id);
+  if (el) el.style.display = show ? '' : 'none';
+}
+
+function lookupGroundSnow() {
+  var zip = document.getElementById('zip_code').value;
+  var rc = document.getElementById('risk_category').value;
+  var resultEl = document.getElementById('snow_lookup_result');
+
+  if (!zip || zip.length < 5) {
+    resultEl.style.display = 'block';
+    resultEl.style.color = 'var(--hfc-red)';
+    resultEl.textContent = 'Enter a valid 5-digit ZIP code first.';
+    return;
+  }
+
+  fetch('/api/v1/ground-snow-lookup?zip_code=' + zip + '&risk_category=' + rc)
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      resultEl.style.display = 'block';
+      if (data.pg_psf !== null && data.pg_psf !== undefined) {
+        document.getElementById('pg_psf').value = data.pg_psf;
+        if (data.w2) document.getElementById('w2').value = data.w2;
+        resultEl.style.color = 'var(--hfc-blue)';
+        resultEl.textContent = 'Approx. pg = ' + data.pg_psf + ' psf, W2 = ' + data.w2 +
+          ' for ' + data.region + '. ' + (data.note || '');
+      } else {
+        if (data.w2) document.getElementById('w2').value = data.w2;
+        resultEl.style.color = 'var(--hfc-red)';
+        resultEl.textContent = (data.region || 'Region unknown') + ' - ' +
+          (data.note || 'Use ascehazardtool.org.');
+      }
+    })
+    .catch(function() {
+      resultEl.style.display = 'block';
+      resultEl.style.color = 'var(--hfc-red)';
+      resultEl.textContent = 'Lookup failed. Enter pg manually.';
+    });
+}
+</script>
+{% endblock %}

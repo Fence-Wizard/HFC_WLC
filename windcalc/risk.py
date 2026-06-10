@@ -105,15 +105,17 @@ def classify_risk(
     for role_name, block in [("Line", out.line), ("Terminal", out.terminal)]:
         if block.footing and not block.footing.footing_ok:
             msg = (
-                f"{role_name} footing SF = {block.footing.safety_factor:.2f} "
-                f"(need ≥ 1.50). Min embedment: "
-                f"{block.footing.min_embedment_ft:.1f} ft."
+                f"{role_name} footing embedment "
+                f"{block.footing.actual_embedment_ft:.1f} ft is less than the "
+                f"IBC 1807.3.2.1 required {block.footing.min_embedment_ft:.1f} ft "
+                f"for this soil ({block.footing.soil_label})."
             )
             details["reasons"].append(msg)
-        elif block.footing and block.footing.safety_factor < 2.0:
+        elif block.footing and block.footing.utilization > 0.8:
             msg = (
-                f"{role_name} footing SF = {block.footing.safety_factor:.2f} "
-                f"(adequate but marginal)."
+                f"{role_name} footing embedment at "
+                f"{block.footing.utilization * 100:.0f}% of the IBC requirement "
+                "(adequate but marginal)."
             )
             details["advanced_reasons"].append(msg)
 

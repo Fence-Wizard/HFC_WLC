@@ -15,9 +15,12 @@ from windcalc.schemas import (
     EstimateOutput,
     ProjectInput,
     ProjectOutput,
+    SnowEstimateInput,
+    SnowEstimateOutput,
     WindLoadRequest,
     WindLoadResult,
 )
+from windcalc.snow import calculate_snow
 
 logger = logging.getLogger(__name__)
 
@@ -26,28 +29,32 @@ router = APIRouter(prefix="/api", tags=["api"])
 
 
 @router.get("/")
-async def api_root():
+async def api_root() -> dict[str, object]:
     """API root endpoint."""
     return {
         "message": "Windcalc API",
-        "version": "0.2.0",
+        "version": "0.3.0",
         "endpoints": [
             "/api/calculate",
             "/api/health",
             "/api/v1/estimate",
+            "/api/v1/snow-estimate",
             "/api/v1/concrete-estimate",
+            "/api/v1/project",
+            "/api/v1/wind-speed-lookup",
+            "/api/v1/ground-snow-lookup",
         ],
     }
 
 
 @router.get("/health")
-async def api_health():
+async def api_health() -> dict[str, str]:
     """API health check endpoint."""
     return {"status": "healthy"}
 
 
 @router.post("/calculate", response_model=WindLoadResult)
-async def legacy_calculate(request: WindLoadRequest):
+async def legacy_calculate(request: WindLoadRequest) -> WindLoadResult:
     """Calculate wind load (legacy endpoint).
 
     .. deprecated:: 0.2.0
@@ -71,7 +78,7 @@ v1_router = APIRouter(prefix="/api/v1", tags=["api-v1"])
 
 
 @v1_router.post("/estimate", response_model=EstimateOutput)
-async def estimate(request: EstimateInput):
+async def estimate(request: EstimateInput) -> EstimateOutput:
     """Calculate ASCE 7-22 wind load estimate for a fence bay.
 
     Accepts full :class:`EstimateInput` with dual line/terminal post
@@ -89,13 +96,11 @@ async def estimate(request: EstimateInput):
         raise HTTPException(status_code=400, detail=f"Estimate error: {e!s}") from e
     except Exception:
         logger.exception("Unexpected error during estimate")
-        raise HTTPException(
-            status_code=500, detail="An unexpected error occurred"
-        ) from None
+        raise HTTPException(status_code=500, detail="An unexpected error occurred") from None
 
 
 @v1_router.post("/concrete-estimate", response_model=ConcreteEstimateOutput)
-async def concrete_estimate(request: ConcreteEstimateInput):
+async def concrete_estimate(request: ConcreteEstimateInput) -> ConcreteEstimateOutput:
     """Calculate fence concrete takeoff for one or more hole-spec rows."""
     try:
         return calculate_concrete_estimate(request)
@@ -104,13 +109,60 @@ async def concrete_estimate(request: ConcreteEstimateInput):
         raise HTTPException(status_code=400, detail=f"Concrete estimate error: {e!s}") from e
     except Exception:
         logger.exception("Unexpected error during concrete estimate")
-        raise HTTPException(
-            status_code=500, detail="An unexpected error occurred"
-        ) from None
+        raise HTTPException(status_code=500, detail="An unexpected error occurred") from None
+
+
+@v1_router.post("/snow-estimate", response_model=SnowEstimateOutput)
+async def snow_estimate(request: SnowEstimateInput) -> SnowEstimateOutput:
+    """Calculate ASCE 7-22 snow loads.
+
+    Covers balanced roof snow (pf/pm/ps with Ce, Ct, Cs), rain-on-snow,
+    roof-step drift with the ASCE 7-22 winter wind parameter W2, and
+    the fence ground-drift / lateral snow assessment.
+    """
+    try:
+        return calculate_snow(request)
+    except ValueError as e:
+        logger.warning("Snow estimate error: %s", e)
+        raise HTTPException(status_code=400, detail=f"Snow estimate error: {e!s}") from e
+    except Exception:
+        logger.exception("Unexpected error during snow estimate")
+        raise HTTPException(status_code=500, detail="An unexpected error occurred") from None
+
+
+@v1_router.get("/ground-snow-lookup")
+async def ground_snow_lookup(zip_code: str, risk_category: str = "II") -> dict[str, object]:
+    """Look up approximate ASCE 7-22 ground snow load and W2 from ZIP code."""
+    from windcalc.ground_snow_lookup import lookup_ground_snow
+
+    pg, w2, region, note = lookup_ground_snow(zip_code, risk_category)
+    return {
+        "zip_code": zip_code,
+        "risk_category": risk_category,
+        "pg_psf": pg,
+        "w2": w2,
+        "region": region,
+        "note": note,
+    }
+
+
+@v1_router.get("/snow-parameters")
+async def list_snow_parameters() -> dict[str, object]:
+    """List thermal conditions and terrain/exposure options for snow inputs."""
+    from windcalc.snow import CE_TABLE, PM_MAX_PSF, THERMAL_CONDITIONS
+
+    return {
+        "thermal_conditions": [
+            {"key": k, "label": label, "ct": ct} for k, (label, ct) in THERMAL_CONDITIONS.items()
+        ],
+        "terrain_categories": sorted(CE_TABLE.keys()),
+        "roof_exposures": ["fully_exposed", "partially_exposed", "sheltered"],
+        "pm_max_psf": PM_MAX_PSF,
+    }
 
 
 @v1_router.get("/fence-types")
-async def list_fence_types():
+async def list_fence_types() -> dict[str, object]:
     """List available fence types with solidity ratios."""
     from windcalc.asce7 import FENCE_TYPES
 
@@ -128,7 +180,7 @@ async def list_fence_types():
 
 
 @v1_router.get("/post-types")
-async def list_post_types():
+async def list_post_types() -> dict[str, object]:
     """List available post types with section properties."""
     from windcalc.post_catalog import POST_TYPES
 
@@ -149,7 +201,7 @@ async def list_post_types():
 
 
 @v1_router.post("/project", response_model=ProjectOutput)
-async def project_estimate(request: ProjectInput):
+async def project_estimate(request: ProjectInput) -> ProjectOutput:
     """Multi-segment fence project analysis.
 
     Accepts a project with shared wind parameters and multiple fence
@@ -163,13 +215,11 @@ async def project_estimate(request: ProjectInput):
         raise HTTPException(status_code=400, detail=f"Project error: {e!s}") from e
     except Exception:
         logger.exception("Unexpected error during project estimate")
-        raise HTTPException(
-            status_code=500, detail="An unexpected error occurred"
-        ) from None
+        raise HTTPException(status_code=500, detail="An unexpected error occurred") from None
 
 
 @v1_router.get("/wind-speed-lookup")
-async def wind_speed_lookup(zip_code: str, risk_category: str = "II"):
+async def wind_speed_lookup(zip_code: str, risk_category: str = "II") -> dict[str, object]:
     """Look up approximate ASCE 7-22 wind speed from ZIP code."""
     from windcalc.wind_speed_lookup import lookup_wind_speed
 
@@ -183,7 +233,7 @@ async def wind_speed_lookup(zip_code: str, risk_category: str = "II"):
 
 
 @v1_router.get("/soil-classes")
-async def list_soil_classes():
+async def list_soil_classes() -> dict[str, object]:
     """List available soil classes for footing checks."""
     from windcalc.footing import SOIL_CLASSES
 
