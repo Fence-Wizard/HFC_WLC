@@ -26,12 +26,13 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 app = FastAPI(
-    title="HFC Windload Calculator",
+    title="HFC Construction Calculator",
     description=(
-        "Local-first wind load calculator for fence projects. "
-        "Provides both a step-by-step wizard UI and a JSON REST API."
+        "Local-first wind load (ASCE 7-22), snow load (ASCE 7-22 Chapter 7), "
+        "and concrete calculator for fence projects. Provides a step-by-step "
+        "wizard UI and a JSON REST API."
     ),
-    version="0.1.0",
+    version="0.3.0",
 )
 
 # CORS - configurable via WINDCALC_CORS_ORIGINS env var
