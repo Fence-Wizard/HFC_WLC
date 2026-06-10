@@ -15,10 +15,15 @@ from windcalc import EstimateInput, calculate
 from windcalc.asce7 import FENCE_TYPES as ASCE_FENCE_TYPES
 from windcalc.concrete import calculate_concrete_estimate
 from windcalc.post_catalog import POST_TYPES
-from windcalc.report import draw_pdf
+from windcalc.report import draw_pdf, draw_snow_pdf
 from windcalc.risk import classify_risk
-from windcalc.schemas import ConcreteEstimateInput, ConcreteHoleSpecInput
+from windcalc.schemas import (
+    ConcreteEstimateInput,
+    ConcreteHoleSpecInput,
+    SnowEstimateInput,
+)
 from windcalc.settings import get_settings
+from windcalc.snow import THERMAL_CONDITIONS, calculate_snow
 
 logger = logging.getLogger(__name__)
 
@@ -58,9 +63,7 @@ _PIPE_POST_KEYS = [
     "4_0_S80",
 ]
 POST_OPTIONS = [
-    {"key": key, "label": POST_TYPES[key].label}
-    for key in _PIPE_POST_KEYS
-    if key in POST_TYPES
+    {"key": key, "label": POST_TYPES[key].label} for key in _PIPE_POST_KEYS if key in POST_TYPES
 ]
 POST_LABELS = {key: post.label for key, post in POST_TYPES.items()}
 
@@ -69,7 +72,21 @@ FENCE_OPTIONS = [
     for ft in ASCE_FENCE_TYPES.values()
 ]
 
+THERMAL_OPTIONS = [
+    {"key": key, "label": label, "ct": ct} for key, (label, ct) in THERMAL_CONDITIONS.items()
+]
+
 router = APIRouter(tags=["wizard"])
+
+
+def _parse_float(value: str | None) -> float | None:
+    """Parse an optional float form value, returning None when blank/invalid."""
+    if value is None or not str(value).strip():
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -180,9 +197,8 @@ async def concrete_review(request: Request):
         errors.append("Waste percent must be a number.")
 
     data = {
-        "rows": rows_data or [
-            {"post_type": "", "hole_diameter_in": "", "hole_depth_in": "", "hole_count": ""}
-        ],
+        "rows": rows_data
+        or [{"post_type": "", "hole_diameter_in": "", "hole_depth_in": "", "hole_count": ""}],
         "include_waste": include_waste,
         "waste_percent": waste_percent,
         "project_name": project_name,
@@ -222,6 +238,179 @@ async def concrete_review(request: Request):
     )
 
 
+_SNOW_DEFAULTS: dict[str, object] = {
+    "zip_code": "",
+    "risk_category": "II",
+    "pg_psf": "",
+    "w2": "0.50",
+    "include_roof": True,
+    "terrain": "C",
+    "roof_exposure": "partially_exposed",
+    "thermal_condition": "unheated_open",
+    "slope_deg": "0",
+    "slippery_surface": False,
+    "eave_to_ridge_ft": "",
+    "include_roof_step_drift": False,
+    "upper_roof_fetch_ft": "",
+    "lower_roof_fetch_ft": "",
+    "roof_step_height_ft": "",
+    "include_fence_drift": True,
+    "fence_height_ft": "8",
+    "fence_upwind_fetch_ft": "300",
+    "post_spacing_ft": "10",
+    "post_key": "2_7_8_SS40",
+    "project_name": "",
+    "location": "",
+    "estimator": "",
+}
+
+
+def _snow_input_from_form(form: dict[str, str]) -> tuple[SnowEstimateInput, dict]:
+    """Build a SnowEstimateInput (and echo dict) from posted form data."""
+
+    def _flag(name: str) -> bool:
+        return str(form.get(name, "")).lower() in {"on", "true", "1", "yes"}
+
+    data = dict(_SNOW_DEFAULTS)
+    for key in data:
+        if key in form:
+            data[key] = form[key]
+    for flag in (
+        "include_roof",
+        "slippery_surface",
+        "include_roof_step_drift",
+        "include_fence_drift",
+    ):
+        data[flag] = _flag(flag)
+
+    pg = _parse_float(str(form.get("pg_psf", ""))) or 0.0
+    w2 = _parse_float(str(form.get("w2", ""))) or 0.50
+    fence_height = _parse_float(str(form.get("fence_height_ft", "")))
+    post_spacing = _parse_float(str(form.get("post_spacing_ft", "")))
+    post_key = str(form.get("post_key", "")).strip()
+
+    inp = SnowEstimateInput(
+        pg_psf=pg,
+        risk_category=str(form.get("risk_category", "II")),  # type: ignore[arg-type]
+        w2=w2,
+        include_roof=data["include_roof"],  # type: ignore[arg-type]
+        terrain=str(form.get("terrain", "C")).upper(),  # type: ignore[arg-type]
+        roof_exposure=str(  # type: ignore[arg-type]
+            form.get("roof_exposure", "partially_exposed")
+        ),
+        thermal_condition=str(form.get("thermal_condition", "unheated_open")),
+        slope_deg=_parse_float(str(form.get("slope_deg", ""))) or 0.0,
+        slippery_surface=data["slippery_surface"],  # type: ignore[arg-type]
+        eave_to_ridge_ft=_parse_float(str(form.get("eave_to_ridge_ft", ""))),
+        include_roof_step_drift=data["include_roof_step_drift"],  # type: ignore[arg-type]
+        upper_roof_fetch_ft=_parse_float(str(form.get("upper_roof_fetch_ft", ""))),
+        lower_roof_fetch_ft=_parse_float(str(form.get("lower_roof_fetch_ft", ""))),
+        roof_step_height_ft=_parse_float(str(form.get("roof_step_height_ft", ""))),
+        include_fence_drift=(
+            data["include_fence_drift"] and fence_height is not None  # type: ignore[operator]
+        ),
+        fence_height_ft=fence_height,
+        fence_upwind_fetch_ft=(_parse_float(str(form.get("fence_upwind_fetch_ft", ""))) or 300.0),
+        post_spacing_ft=post_spacing,
+        post_key=post_key if post_key and post_key != "none" else None,
+        project_name=str(form.get("project_name", "")).strip(),
+        location=str(form.get("location", "")).strip(),
+        estimator=str(form.get("estimator", "")).strip(),
+    )
+    return inp, data
+
+
+@router.get("/snow", response_class=HTMLResponse)
+async def snow_step(request: Request):
+    """Snow load calculator input page."""
+    return templates.TemplateResponse(
+        request,
+        "snow_step.html",
+        {
+            "data": dict(_SNOW_DEFAULTS),
+            "errors": [],
+            "post_options": POST_OPTIONS,
+            "thermal_options": THERMAL_OPTIONS,
+        },
+    )
+
+
+@router.post("/snow/review", response_class=HTMLResponse)
+async def snow_review(request: Request):
+    """Snow load results page."""
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    errors: list[str] = []
+
+    pg = _parse_float(form.get("pg_psf"))
+    if pg is None or pg < 0:
+        errors.append(
+            "Enter a ground snow load pg in psf (use the ZIP lookup or ascehazardtool.org)."
+        )
+
+    try:
+        inp, data = _snow_input_from_form(form)
+    except Exception as exc:  # validation errors
+        errors.append(str(exc))
+        data = dict(_SNOW_DEFAULTS)
+        data.update({k: form.get(k, v) for k, v in _SNOW_DEFAULTS.items()})  # type: ignore[misc]
+        inp = None  # type: ignore[assignment]
+
+    if errors or inp is None:
+        return templates.TemplateResponse(
+            request,
+            "snow_step.html",
+            {
+                "data": data,
+                "errors": errors,
+                "post_options": POST_OPTIONS,
+                "thermal_options": THERMAL_OPTIONS,
+            },
+            status_code=400,
+        )
+
+    out = calculate_snow(inp)
+    return templates.TemplateResponse(
+        request,
+        "snow_review.html",
+        {
+            "data": data,
+            "inp": inp,
+            "result": out,
+            "result_json": out.model_dump(),
+            "post_labels": POST_LABELS,
+        },
+    )
+
+
+@router.post("/snow/download")
+async def snow_download(request: Request):
+    """Snow load PDF report download."""
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    inp, _data = _snow_input_from_form(form)
+    out = calculate_snow(inp)
+
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    safe_job = (inp.project_name or "Snow_Load").strip().replace("/", "-") or "Snow_Load"
+    filename = f"{safe_job}_snow_{ts}.pdf"
+    pdf_path = REPORT_DIR / filename
+
+    draw_snow_pdf(
+        pdf_path,
+        inp,
+        out,
+        project_meta={
+            "project_name": inp.project_name,
+            "location": inp.location,
+            "estimator": inp.estimator,
+        },
+    )
+    return FileResponse(
+        path=pdf_path,
+        filename=filename,
+        media_type="application/pdf",
+    )
+
+
 @router.post("/step2", response_class=HTMLResponse)
 async def step2(
     request: Request,
@@ -230,6 +419,7 @@ async def step2(
     wind_speed_mph: float = Form(...),
     exposure: str = Form(...),
     kzt: str = Form("1.0"),
+    ground_elevation_ft: str = Form(""),
     soil_type: str = Form("default"),
 ):
     data = {
@@ -238,6 +428,7 @@ async def step2(
         "wind_speed_mph": wind_speed_mph,
         "exposure": exposure,
         "kzt": kzt,
+        "ground_elevation_ft": ground_elevation_ft,
         "soil_type": soil_type,
     }
     return templates.TemplateResponse(
@@ -267,6 +458,7 @@ async def step3(
     terminal_post_key: str = Form("auto"),
     post_key: str = Form("auto"),
     kzt: str = Form("1.0"),
+    ground_elevation_ft: str = Form(""),
     soil_type: str = Form("default"),
     embedment_depth_in: str = Form(""),
     footing_diameter_in: str = Form(""),
@@ -286,6 +478,7 @@ async def step3(
         "terminal_post_key": terminal_post_key or "auto",
         "post_key": post_key,
         "kzt": kzt,
+        "ground_elevation_ft": ground_elevation_ft,
         "soil_type": soil_type,
         "embedment_depth_in": embedment_depth_in,
         "footing_diameter_in": footing_diameter_in,
@@ -319,6 +512,7 @@ async def review(
     line_post_key: str = Form("auto"),
     terminal_post_key: str = Form("auto"),
     kzt: str = Form("1.0"),
+    ground_elevation_ft: str = Form(""),
     embedment_depth_in: str = Form(""),
     footing_diameter_in: str = Form(""),
     num_gates: str = Form("0"),
@@ -338,6 +532,8 @@ async def review(
     _kzt = 1.0
     with contextlib.suppress(ValueError):
         _kzt = float(kzt) if kzt else 1.0
+
+    _elevation = _parse_float(ground_elevation_ft)
 
     _embed: float | None = None
     if embedment_depth_in and embedment_depth_in.strip():
@@ -370,6 +566,7 @@ async def review(
         "line_post_key": line_post_key or "auto",
         "terminal_post_key": terminal_post_key or "auto",
         "kzt": _kzt,
+        "ground_elevation_ft": ground_elevation_ft,
         "embedment_depth_in": embedment_depth_in,
         "footing_diameter_in": footing_diameter_in,
         "num_gates": _num_gates,
@@ -388,14 +585,13 @@ async def review(
         fence_type=fence_type,
         risk_category=risk_category,
         kzt=_kzt,
+        ground_elevation_ft=_elevation,
         soil_type=soil_type or None,
         embedment_depth_in=_embed,
         footing_diameter_in=_footing_dia,
         num_gates=_num_gates,
         num_corners=_num_corners,
-        line_post_key=None
-        if not line_post_key or line_post_key == "auto"
-        else line_post_key,
+        line_post_key=None if not line_post_key or line_post_key == "auto" else line_post_key,
         terminal_post_key=None
         if not terminal_post_key or terminal_post_key == "auto"
         else terminal_post_key,
@@ -439,6 +635,7 @@ async def download(
     line_post_key: str = "",
     terminal_post_key: str = "",
     kzt: str = "1.0",
+    ground_elevation_ft: str = "",
     post_role: str = "line",
     post_key: str = "",
     post_size: str = "",
@@ -463,6 +660,7 @@ async def download(
         fence_type=fence_type,
         risk_category=risk_category,
         kzt=_kzt,
+        ground_elevation_ft=_parse_float(ground_elevation_ft),
         soil_type=soil_type or None,
         line_post_key=line_post_key or None,
         terminal_post_key=terminal_post_key or None,
@@ -477,11 +675,14 @@ async def download(
     filename = f"{safe_job}_{ts}.pdf"
     pdf_path = REPORT_DIR / filename
 
-    risk, risk_details = classify_risk(out, {
-        "post_spacing_ft": post_spacing_ft,
-        "line_post_key": line_post_key or "",
-        "terminal_post_key": terminal_post_key or "",
-    })
+    risk, risk_details = classify_risk(
+        out,
+        {
+            "post_spacing_ft": post_spacing_ft,
+            "line_post_key": line_post_key or "",
+            "terminal_post_key": terminal_post_key or "",
+        },
+    )
 
     draw_pdf(
         pdf_path,

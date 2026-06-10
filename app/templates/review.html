@@ -117,7 +117,7 @@
 <!-- Download -->
 <div class="card" style="text-align: center;">
   <a class="btn btn-primary btn-lg" id="pdf-link"
-    href="/download?zip_code={{ data.zip_code }}&risk_category={{ data.risk_category }}&wind_speed_mph={{ data.wind_speed_mph }}&exposure={{ data.exposure }}&height_total_ft={{ data.height_total_ft }}&post_spacing_ft={{ data.post_spacing_ft }}&fence_length_ft={{ data.fence_length_ft or '' }}&job_name={{ data.project_name or data.job_name or 'Job' }}&project_name={{ data.project_name or '' }}&location={{ data.location or '' }}&estimator={{ data.estimator or '' }}&soil_type={{ data.soil_type or 'default' }}&fence_type={{ data.fence_type or 'chain_link_open' }}&line_post_key={{ data.line_post_key or '' }}&terminal_post_key={{ data.terminal_post_key or '' }}&kzt={{ data.kzt or '1.0' }}"
+    href="/download?zip_code={{ data.zip_code }}&risk_category={{ data.risk_category }}&wind_speed_mph={{ data.wind_speed_mph }}&exposure={{ data.exposure }}&height_total_ft={{ data.height_total_ft }}&post_spacing_ft={{ data.post_spacing_ft }}&fence_length_ft={{ data.fence_length_ft or '' }}&job_name={{ data.project_name or data.job_name or 'Job' }}&project_name={{ data.project_name or '' }}&location={{ data.location or '' }}&estimator={{ data.estimator or '' }}&soil_type={{ data.soil_type or 'default' }}&fence_type={{ data.fence_type or 'chain_link_open' }}&line_post_key={{ data.line_post_key or '' }}&terminal_post_key={{ data.terminal_post_key or '' }}&kzt={{ data.kzt or '1.0' }}&ground_elevation_ft={{ data.ground_elevation_ft or '' }}"
     style="margin-bottom: 0.75rem;">Download PDF Report</a>
   <p class="text-muted text-sm" style="margin: 0;">Detailed ASCE 7-22 report for your project file.</p>
 </div>
@@ -144,9 +144,13 @@
       {% set dp = result.shared.design_params %}
       <h4 style="margin: 1rem 0 0.5rem; font-size: 0.88rem;">ASCE 7-22 Calculation</h4>
       <p class="text-sm" style="font-family: monospace; background: var(--hfc-surface); padding: 0.4rem 0.6rem; border-radius: 4px; margin-bottom: 0.4rem;">
-        q<sub>z</sub> = 0.00256 &times; {{ "%.3f"|format(dp.kz) }} &times; {{ dp.kzt }} &times; {{ dp.kd }} &times; {{ data.wind_speed_mph }}&sup2; = <b>{{ "%.2f"|format(dp.qz_psf) }} psf</b></p>
+        q<sub>z</sub> = 0.00256 &times; {{ "%.3f"|format(dp.kz) }} &times; {{ dp.kzt }} &times; {{ dp.ke }} &times; {{ data.wind_speed_mph }}&sup2; = <b>{{ "%.2f"|format(dp.qz_psf) }} psf</b></p>
+      <p class="text-sm" style="font-family: monospace; background: var(--hfc-surface); padding: 0.4rem 0.6rem; border-radius: 4px; margin-bottom: 0.4rem;">
+        p = q<sub>z</sub> &times; G &times; C<sub>f</sub> &times; K<sub>d</sub> = {{ "%.2f"|format(dp.qz_psf) }} &times; {{ dp.g }} &times; {{ "%.3f"|format(dp.cf) }} &times; {{ dp.kd }} = <b>{{ "%.2f"|format(result.shared.pressure_psf) }} psf</b></p>
+      {% if dp.cf_end %}
       <p class="text-sm" style="font-family: monospace; background: var(--hfc-surface); padding: 0.4rem 0.6rem; border-radius: 4px;">
-        p = {{ "%.2f"|format(dp.qz_psf) }} &times; {{ dp.g }} &times; {{ "%.3f"|format(dp.cf) }} = <b>{{ "%.2f"|format(result.shared.pressure_psf) }} psf</b></p>
+        p<sub>end</sub> = {{ "%.2f"|format(dp.qz_psf) }} &times; {{ dp.g }} &times; {{ "%.3f"|format(dp.cf_end) }} &times; {{ dp.kd }} = <b>{{ "%.2f"|format(result.shared.end_zone_pressure_psf) }} psf</b> (Case C end zone)</p>
+      {% endif %}
       {% endif %}
       {% if result.line.assumptions %}
       <h4 style="margin: 1rem 0 0.5rem; font-size: 0.88rem;">Assumptions</h4>
@@ -185,8 +189,10 @@ var _baseData = {
   exposure: "{{ data.exposure }}",
   fence_type: "{{ data.fence_type or 'chain_link_open' }}",
   risk_category: "{{ data.risk_category }}",
+  soil_type: "{{ data.soil_type or 'default' }}",
   kzt: {{ data.kzt or 1.0 }}
   {% if data.fence_length_ft %}, fence_length_ft: {{ data.fence_length_ft }}{% endif %}
+  {% if data.ground_elevation_ft %}, ground_elevation_ft: {{ data.ground_elevation_ft }}{% endif %}
 };
 var _lastResult = {{ result_json | tojson }};
 
@@ -215,10 +221,13 @@ function renderBanner(st) {
 }
 
 function renderTiles(s) {
+  var lineLoad = (s.line_post_load_lb != null ? s.line_post_load_lb : s.load_per_post_lb) || 0;
+  var termLoad = (s.terminal_post_load_lb != null ? s.terminal_post_load_lb : s.load_per_post_lb / 2) || 0;
   document.getElementById('summary-tiles').innerHTML =
     tile(s.pressure_psf.toFixed(1),'Pressure','psf') +
-    tile(s.total_load_lb.toFixed(0),'Bay Load','lb') +
-    tile(s.load_per_post_lb.toFixed(0),'Per Post','lb') +
+    (s.end_zone_pressure_psf ? tile(s.end_zone_pressure_psf.toFixed(1),'End Zone','psf') : '') +
+    tile(lineLoad.toFixed(0),'Line Post','lb') +
+    tile(termLoad.toFixed(0),'Terminal Post','lb') +
     tile(s.area_per_bay_ft2.toFixed(1),'Bay Area','ft\u00B2');
 }
 function tile(v,l,u){return '<div class="result-tile"><div class="result-value">'+v+'</div><div class="result-label">'+l+'</div><div class="result-unit">'+u+'</div></div>';}
@@ -235,7 +244,14 @@ function renderPostCard(prefix, blk) {
     + '<span class="post-card-status '+badgeCls+'">'+badgeTxt+'</span></div>'
     + '<div class="post-card-body">'
     + '<div class="post-card-size">'+(blk.recommended.post_label||'Auto')+'</div>'
-    + '<div class="post-card-detail">Max spacing: <b>'+(blk.max_spacing_ft?blk.max_spacing_ft.toFixed(1):'--')+' ft</b></div>';
+    + '<div class="post-card-detail">Max spacing: <b>'+(blk.max_spacing_ft?blk.max_spacing_ft.toFixed(1):'--')+' ft</b>'
+    + (blk.max_spacing_source ? ' <span style="opacity:0.7;">('+blk.max_spacing_source+')</span>' : '')
+    + '</div>';
+  if (blk.post_load_lb != null) {
+    h += '<div class="post-card-detail">Load: <b>'+blk.post_load_lb.toFixed(0)+' lb</b>'
+      + (blk.tributary_width_ft != null ? ' over '+blk.tributary_width_ft.toFixed(1)+' ft trib.' : '')
+      + '</div>';
+  }
 
   if (blk.spacing_ratio != null) h += utilBar('Spacing', blk.spacing_ratio);
   if (blk.moment_ratio != null) h += utilBar('Bending', blk.moment_ratio);

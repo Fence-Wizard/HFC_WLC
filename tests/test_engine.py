@@ -20,7 +20,13 @@ def test_calculate_bay_outputs():
     assert result.pressure_psf > 0
     assert result.area_per_bay_ft2 == 80
     assert result.total_load_lb > 0
-    assert result.load_per_post_lb == result.total_load_lb / 2
+    # A line post in a continuous run carries one FULL bay
+    # (half bay from each adjacent side).
+    assert result.load_per_post_lb == result.shared.line_post_load_lb
+    assert abs(result.shared.line_post_load_lb - result.total_load_lb) < 0.5
+    # An end/terminal post carries half a bay (same zone pressure
+    # for an open fence with no Case C end zone).
+    assert abs(result.shared.terminal_post_load_lb - result.total_load_lb / 2) < 0.5
     assert result.recommended.post_key
     assert result.recommended.post_label
     # Footing comes from catalog for the selected post
@@ -200,10 +206,7 @@ def test_auto_and_manual_same_post_have_same_footing():
         auto_out.line.recommended.footing_diameter_in
         == manual_out.line.recommended.footing_diameter_in
     )
-    assert (
-        auto_out.line.recommended.embedment_in
-        == manual_out.line.recommended.embedment_in
-    )
+    assert auto_out.line.recommended.embedment_in == manual_out.line.recommended.embedment_in
 
 
 def test_bending_output_single_location():
@@ -297,9 +300,9 @@ def test_auto_selects_lightest_adequate_pipe():
     assert ok, f"Auto-selected {heavy_key} should pass bending"
 
 
-def test_lever_arm_is_half_height():
-    """Bending demand should use H/2 lever arm (uniform loading)."""
-    # Known case: 120 mph, 8 ft, Exp C, 2-3/8" SS40
+def test_lever_arm_and_asd_factor():
+    """ASD bending demand: M_a = 0.6W x P x (H/2) for an open fence."""
+    # Known case: 120 mph, 8 ft, Exp C, 2-3/8" SS40, open chain link
     inp = EstimateInput(
         wind_speed_mph=120,
         height_total_ft=8,
@@ -308,10 +311,59 @@ def test_lever_arm_is_half_height():
         line_post_key="2_3_8_SS40",
     )
     out = calculate(inp)
-    # M_demand in ft-lb = load_per_post * (H/2) in ft
-    expected_ft_lb = out.shared.load_per_post_lb * (8.0 / 2.0)
+    # M_demand (ft-lb, ASD) = 0.6 x line post load x (H/2)
+    expected_ft_lb = 0.6 * out.shared.line_post_load_lb * (8.0 / 2.0)
     assert out.line.M_demand_ft_lb is not None
     assert abs(out.line.M_demand_ft_lb - expected_ft_lb) < 0.5
+
+
+def test_solid_fence_uses_055_lever_arm():
+    """Solid fences place the wind resultant at 0.55H (Fig. 29.3-1)."""
+    inp = EstimateInput(
+        wind_speed_mph=120,
+        height_total_ft=8,
+        post_spacing_ft=10,
+        exposure="C",
+        fence_type="solid_panel",
+        line_post_key="3_1_2_SS40",
+    )
+    out = calculate(inp)
+    expected_ft_lb = 0.6 * out.shared.line_post_load_lb * (0.55 * 8.0)
+    assert out.line.M_demand_ft_lb is not None
+    assert abs(out.line.M_demand_ft_lb - expected_ft_lb) < 0.5
+
+
+def test_solid_fence_end_zone_pressure_for_terminal():
+    """Long solid fences get Case C end-zone pressure on terminals."""
+    inp = EstimateInput(
+        wind_speed_mph=115,
+        height_total_ft=8,
+        post_spacing_ft=10,
+        exposure="C",
+        fence_type="solid_panel",
+        fence_length_ft=200,
+    )
+    out = calculate(inp)
+    assert out.shared.end_zone_pressure_psf is not None
+    assert out.shared.end_zone_pressure_psf > out.shared.pressure_psf
+    # Terminal load = end-zone pressure x H x s/2
+    expected = out.shared.end_zone_pressure_psf * 8.0 * 5.0
+    assert abs(out.shared.terminal_post_load_lb - expected) < 1.0
+
+
+def test_ground_elevation_reduces_loads():
+    """Ke < 1 at altitude lowers the design pressure."""
+    base = EstimateInput(
+        wind_speed_mph=120,
+        height_total_ft=8,
+        post_spacing_ft=10,
+        exposure="C",
+    )
+    denver = base.model_copy(update={"ground_elevation_ft": 5280.0})
+    out_base = calculate(base)
+    out_denver = calculate(denver)
+    assert out_denver.shared.pressure_psf < out_base.shared.pressure_psf
+    assert out_denver.shared.design_params.ke < 1.0
 
 
 def test_auto_post_key_treated_as_none():
@@ -334,8 +386,13 @@ def test_auto_post_key_treated_as_none():
 
     assert out_auto.line.post_key == out_none.line.post_key
     assert out_auto.line.post_key in (
-        "1_7_8_PIPE", "2_3_8_SS40", "2_7_8_SS40", "3_1_2_SS40",
-        "4_0_PIPE", "6_5_8_PIPE", "8_5_8_PIPE",
+        "1_7_8_PIPE",
+        "2_3_8_SS40",
+        "2_7_8_SS40",
+        "3_1_2_SS40",
+        "4_0_PIPE",
+        "6_5_8_PIPE",
+        "8_5_8_PIPE",
     )
 
 

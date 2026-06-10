@@ -1,4 +1,4 @@
-"""Windcalc - Local-first wind load calculator for fence projects."""
+"""Windcalc - Local-first wind and snow load calculator for fence projects."""
 
 from windcalc.concrete import calculate_concrete_estimate
 from windcalc.engine import calculate, calculate_project, calculate_wind_load
@@ -13,12 +13,15 @@ from windcalc.schemas import (
     ProjectInput,
     ProjectOutput,
     Recommendation,
+    SnowEstimateInput,
+    SnowEstimateOutput,
     WindConditions,
     WindLoadRequest,
     WindLoadResult,
 )
+from windcalc.snow import calculate_snow
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "ConcreteEstimateInput",
@@ -30,6 +33,8 @@ __all__ = [
     "ProjectInput",
     "ProjectOutput",
     "Recommendation",
+    "SnowEstimateInput",
+    "SnowEstimateOutput",
     "WindConditions",
     "WindLoadRequest",
     "WindLoadResult",
@@ -37,6 +42,7 @@ __all__ = [
     "calculate",
     "calculate_concrete_estimate",
     "calculate_project",
+    "calculate_snow",
     "calculate_wind_load",
     "classify_risk",
 ]

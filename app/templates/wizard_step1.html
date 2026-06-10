@@ -37,6 +37,9 @@
     <button type="button" class="calc-mode-btn calc-tab-btn" onclick="window.location.href='/concrete'">
       Concrete
     </button>
+    <button type="button" class="calc-mode-btn calc-tab-btn" onclick="window.location.href='/snow'">
+      Snow Load
+    </button>
   </div>
 </div>
 <form method="post" action="/step2">
@@ -65,8 +68,14 @@
         <option value="I" {% if data.risk_category=="I" %}selected{% endif %}>
           Risk Category I
         </option>
+        <option value="II" {% if data.risk_category=="II" %}selected{% endif %}>
+          Risk Category II
+        </option>
         <option value="III" {% if data.risk_category=="III" or not data.risk_category %}selected{% endif %}>
           Risk Category III
+        </option>
+        <option value="IV" {% if data.risk_category=="IV" %}selected{% endif %}>
+          Risk Category IV
         </option>
       </select>
     </div>
@@ -77,11 +86,17 @@
         <li><b>Risk Category I</b> - Low-risk, temporary, or minor structures.
           Usually appropriate for <b>temporary fence</b>, laydown yards,
           and non-essential work.</li>
+        <li><b>Risk Category II</b> - Standard permanent structures
+          (most commercial fence projects fall here).</li>
         <li><b>Risk Category III</b> - Structures that pose higher risk to the
-          public, or important to post-disaster response. Use only when
-          drawings or engineer explicitly say Risk Cat III.</li>
+          public (schools, jails, utilities). Use when drawings or the
+          engineer say Risk Cat III.</li>
+        <li><b>Risk Category IV</b> - Essential facilities (hospitals, fire
+          stations, emergency infrastructure).</li>
       </ul>
       <p class="muted">
+        The ASCE 7-22 wind maps are published per risk category - pick the
+        category, then read V from the matching map.
         When in doubt, <b>follow the project drawings</b> or confirm with the
         project manager / engineer.
       </p>
@@ -213,6 +228,25 @@
         </div>
 
         <div class="form-group">
+          <label for="ground_elevation_ft">Ground Elevation Above Sea Level (ft)</label>
+          <input
+            type="number"
+            id="ground_elevation_ft"
+            name="ground_elevation_ft"
+            step="50"
+            min="-100"
+            max="15000"
+            value="{{ data.ground_elevation_ft or '' }}"
+            placeholder="optional"
+          />
+          <span class="form-hint">
+            Optional. Used for the ASCE 7-22 ground elevation factor K<sub>e</sub>
+            (Table 26.9-1) - reduces wind pressure at altitude (about 3.5% per
+            1000 ft). Leave blank for K<sub>e</sub> = 1.0 (conservative).
+          </span>
+        </div>
+
+        <div class="form-group">
           <label for="soil_type">Soil Type (for footing check)</label>
           <select id="soil_type" name="soil_type">
             <option value="default" {% if not data.soil_type or data.soil_type=='default' %}selected{% endif %}>
@@ -288,7 +322,8 @@ function lookupWindSpeed() {
 
 // Persist form state in sessionStorage
 (function() {
-  var fields = ['zip_code','risk_category','wind_speed_mph','exposure','kzt','soil_type'];
+  var fields = ['zip_code','risk_category','wind_speed_mph','exposure','kzt',
+                'ground_elevation_ft','soil_type'];
   fields.forEach(function(f) {
     var el = document.getElementById(f);
     if (!el) return;

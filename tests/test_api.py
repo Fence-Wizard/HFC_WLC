@@ -127,6 +127,101 @@ def test_api_concrete_estimate():
     assert data["bags_60lb"] > 0
 
 
+def test_api_snow_estimate():
+    payload = {
+        "pg_psf": 40.0,
+        "risk_category": "II",
+        "w2": 0.55,
+        "include_roof": True,
+        "thermal_condition": "unheated_open",
+        "include_fence_drift": True,
+        "fence_height_ft": 8.0,
+        "fence_upwind_fetch_ft": 300.0,
+        "post_spacing_ft": 10.0,
+        "post_key": "2_7_8_SS40",
+    }
+    response = client.post("/api/v1/snow-estimate", json=payload)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["roof"]["pf_psf"] > 0
+    assert data["fence_drift"]["total_depth_at_fence_ft"] > 0
+    assert data["overall_status"] in ("GREEN", "YELLOW", "RED")
+    assert data["assumptions"]
+
+
+def test_api_ground_snow_lookup():
+    response = client.get("/api/v1/ground-snow-lookup?zip_code=55401&risk_category=II")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["pg_psf"] is not None
+    assert data["w2"] is not None
+    assert "Minnesota" in data["region"]
+
+
+def test_api_snow_parameters():
+    response = client.get("/api/v1/snow-parameters")
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data["thermal_conditions"]) >= 5
+    assert data["pm_max_psf"]["II"] == 30.0
+
+
+def test_snow_page_renders():
+    response = client.get("/snow")
+    assert response.status_code == 200
+    assert "Snow Load Calculator" in response.text
+
+
+def test_snow_review_flow():
+    response = client.post(
+        "/snow/review",
+        data={
+            "pg_psf": "40",
+            "risk_category": "II",
+            "w2": "0.55",
+            "include_roof": "on",
+            "terrain": "C",
+            "roof_exposure": "partially_exposed",
+            "thermal_condition": "unheated_open",
+            "slope_deg": "0",
+            "include_fence_drift": "on",
+            "fence_height_ft": "8",
+            "fence_upwind_fetch_ft": "300",
+            "post_spacing_ft": "10",
+            "post_key": "2_7_8_SS40",
+            "project_name": "Snow Test",
+        },
+    )
+    assert response.status_code == 200
+    assert "Roof Snow Loads" in response.text
+    assert "Fence Snow Drift" in response.text
+
+
+def test_snow_review_requires_pg():
+    response = client.post("/snow/review", data={"pg_psf": ""})
+    assert response.status_code == 400
+
+
+def test_snow_download_pdf():
+    response = client.post(
+        "/snow/download",
+        data={
+            "pg_psf": "40",
+            "risk_category": "II",
+            "w2": "0.55",
+            "include_roof": "on",
+            "thermal_condition": "unheated_open",
+            "include_fence_drift": "on",
+            "fence_height_ft": "8",
+            "fence_upwind_fetch_ft": "300",
+            "project_name": "SnowPDF",
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/pdf"
+    assert len(response.content) > 1000
+
+
 def test_concrete_page_renders():
     response = client.get("/concrete")
     assert response.status_code == 200

@@ -3,6 +3,19 @@
 Uses ASCE 7-22 velocity pressure and force coefficients for
 freestanding fences and walls.  See :mod:`windcalc.asce7` for the
 underlying equations and constants.
+
+Engineering model
+-----------------
+* Pressures are strength level (ASCE 7-22 mapped wind speeds).
+  Member and footing checks apply the 0.6W ASD combination factor.
+* Tributary widths: an interior **line post** in a continuous run
+  carries a full bay (half bay from each side = one spacing width);
+  an end **terminal post** carries half a bay, but at the Case C
+  end-zone pressure when the fence is mostly solid (eps > 0.7).
+* Bending capacity per AISC 360 F8 (plastic capacity for compact
+  pipe), allowable strength Mn / 1.67.
+* Footing embedment per IBC 1807.3.2.1 (nonconstrained, iterative
+  S1 at d/3, isolated-pole 2x lateral bearing increase).
 """
 
 from __future__ import annotations
@@ -11,13 +24,16 @@ import logging
 import warnings
 
 from windcalc.asce7 import FENCE_TYPES as ASCE_FENCE_TYPES
-from windcalc.asce7 import compute_design_pressure
+from windcalc.asce7 import (
+    DesignPressureResult,
+    compute_design_pressure,
+)
 from windcalc.footing import compute_footing_check
 from windcalc.post_catalog import (
     POST_TYPES,
     compute_deflection_check,
-    compute_max_spacing_cf,
     compute_max_spacing_from_tables,
+    compute_max_spacing_structural,
     compute_moment_check,
 )
 from windcalc.quantities import compute_segment_quantities
@@ -156,18 +172,23 @@ def _build_recommendation_for_post_key(post_key: str, source: str | None = None)
 def _recommend_auto_by_capacity(
     load_per_post_lb: float,
     height_ft: float,
+    lever_arm_factor: float = 0.5,
 ) -> Recommendation:
     """Auto-select the lightest commercial pipe with adequate bending capacity.
 
     Iterates pipe posts from smallest (1-7/8") to largest (8-5/8")
-    and picks the first one where M_allow >= M_demand based on the
-    actual section properties per ASTM F1083 Group IC.
+    and picks the first one where the ASD demand (0.6W) does not
+    exceed Mn / omega per AISC 360 F8, based on actual ASTM F1083
+    Group IC section properties.
 
     Falls back to the largest pipe if nothing is adequate.
     """
     for key in _PIPE_POSTS_BY_SIZE:
         _m_demand, _m_allow, ok = compute_moment_check(
-            key, height_ft, load_per_post_lb,
+            key,
+            height_ft,
+            load_per_post_lb,
+            lever_arm_factor=lever_arm_factor,
         )
         if ok:
             return _build_recommendation(key)
@@ -190,8 +211,8 @@ def calculate_wind_load(request: WindLoadRequest) -> WindLoadResult:
     .. deprecated:: 0.2.0
         Use :func:`calculate` with :class:`EstimateInput` instead.
 
-    This is a simplified placeholder implementation. The actual calculation should follow
-    relevant building codes (ASCE 7, etc.) for wind load on fences.
+    This is a simplified placeholder implementation retained only for
+    backward compatibility with the legacy ``/api/calculate`` endpoint.
     """
     warnings.warn(
         "calculate_wind_load() is deprecated; use calculate() with EstimateInput instead.",
@@ -215,8 +236,7 @@ def calculate_wind_load(request: WindLoadRequest) -> WindLoadResult:
         fence_specs=request.fence,
         wind_conditions=request.wind,
         calculation_notes=(
-            "Simplified placeholder calculation - "
-            "replace with ASCE 7 compliant implementation"
+            "Simplified legacy calculation - use /api/v1/estimate for the ASCE 7-22 implementation"
         ),
     )
 
@@ -224,28 +244,52 @@ def calculate_wind_load(request: WindLoadRequest) -> WindLoadResult:
 def _compute_block(
     role: str,
     post_key: str | None,
-    load_per_post_lb: float,
+    post_load_lb: float,
+    zone_pressure_psf: float,
+    tributary_width_ft: float,
+    tributary_fraction: float,
+    lever_arm_factor: float,
     data: EstimateInput,
-    pressure_psf: float,
-    area: float,
-    total_load_lb: float,
+    shared_warnings: list[str],
+    assumptions: list[str],
 ) -> BlockResult:
-    """Compute block results for a given role and post key."""
-    warnings_list = _build_warnings(data, pressure_psf, load_per_post_lb)
+    """Compute block results for a given post role.
 
-    effective_key = None
-    recommended = None
+    Parameters
+    ----------
+    role : str
+        ``"line"`` or ``"terminal"``.
+    post_key : str or None
+        Manual post selection; None auto-selects by capacity.
+    post_load_lb : float
+        Strength-level tributary wind force on this post.
+    zone_pressure_psf : float
+        Strength-level pressure in this post's zone (Case A for line
+        posts; Case C end zone for terminals of mostly-solid fences).
+    tributary_width_ft : float
+        Tributary width for this role (spacing for line, spacing/2
+        for terminal).
+    tributary_fraction : float
+        Tributary width / post spacing (1.0 line, 0.5 terminal).
+    lever_arm_factor : float
+        Wind resultant height as a fraction of fence height.
+    """
+    warnings_list = list(shared_warnings)
 
+    effective_key: str | None
     if post_key:
         recommended = _build_recommendation_for_post_key(post_key, source="manual")
         effective_key = post_key
     else:
         recommended = _recommend_auto_by_capacity(
-            load_per_post_lb, data.height_total_ft,
+            post_load_lb,
+            data.height_total_ft,
+            lever_arm_factor,
         )
         effective_key = recommended.post_key
 
     max_spacing_ft: float | None = None
+    max_spacing_source: str | None = None
     M_demand_lb_in: float | None = None  # noqa: N806
     M_allow_lb_in: float | None = None  # noqa: N806
     moment_ok: bool | None = None
@@ -253,56 +297,75 @@ def _compute_block(
     deflection_result: DeflectionResult | None = None
 
     if effective_key and effective_key in POST_TYPES:
-        table_spacing = compute_max_spacing_from_tables(
-            post_key=effective_key,
-            wind_speed_mph=data.wind_speed_mph,
-            height_ft=data.height_total_ft,
-        )
+        # ── Maximum spacing ──────────────────────────────────────────
+        # Manufacturer CSV tables (line posts) take priority; otherwise
+        # the structural capacity method (bending + deflection).
+        table_spacing = None
+        if role == "line":
+            table_spacing = compute_max_spacing_from_tables(
+                post_key=effective_key,
+                wind_speed_mph=data.wind_speed_mph,
+                height_ft=data.height_total_ft,
+            )
 
         if table_spacing is not None:
             max_spacing_ft = round(table_spacing, 2)
+            max_spacing_source = "table"
         else:
-            max_spacing_ft = round(
-                compute_max_spacing_cf(
-                    post_key=effective_key,
-                    wind_speed_mph=data.wind_speed_mph,
-                    exposure=data.exposure.upper(),
-                ),
-                2,
+            structural = compute_max_spacing_structural(
+                post_key=effective_key,
+                pressure_psf=zone_pressure_psf,
+                height_ft=data.height_total_ft,
+                lever_arm_factor=lever_arm_factor,
             )
+            if structural is not None:
+                # Scale full-bay spacing by the tributary fraction
+                # (a terminal post carrying s/2 can tolerate 2x spacing).
+                max_spacing_ft = round(structural.governing_ft / tributary_fraction, 2)
+                max_spacing_source = structural.governed_by
 
-        if data.post_spacing_ft > max_spacing_ft:
+        if max_spacing_ft is not None and data.post_spacing_ft > max_spacing_ft:
             post = POST_TYPES[effective_key]
             warnings_list.append(
-                f"For post {post.label} at {data.wind_speed_mph:.0f} mph and "
-                f"exposure {data.exposure}, max recommended spacing is about "
-                f"{max_spacing_ft:.2f} ft; current spacing {data.post_spacing_ft:.2f} ft "
-                "exceeds this simplified limit."
+                f"For {role} post {post.label} at {data.wind_speed_mph:.0f} mph "
+                f"and exposure {data.exposure}, max recommended spacing is about "
+                f"{max_spacing_ft:.2f} ft ({max_spacing_source}); current spacing "
+                f"{data.post_spacing_ft:.2f} ft exceeds this limit."
             )
 
+        # ── Bending check (ASD: 0.6W vs Mn/omega) ───────────────────
         M_demand_lb_in, M_allow_lb_in, moment_ok = compute_moment_check(  # noqa: N806
             post_key=effective_key,
             height_ft=data.height_total_ft,
-            load_per_post_lb=load_per_post_lb,
+            load_per_post_lb=post_load_lb,
+            lever_arm_factor=lever_arm_factor,
         )
+        if M_allow_lb_in == 0.0:
+            M_demand_lb_in, M_allow_lb_in, moment_ok = None, None, None  # noqa: N806
 
-        # Footing check (IBC 1807.3)
+        # ── Footing check (IBC 1807.3.2.1) ──────────────────────────
         post_obj = POST_TYPES[effective_key]
-        embed_in = data.embedment_depth_in or (
-            recommended.embedment_in if recommended else (post_obj.footing_embedment_in or 30.0)
+        embed_in: float = (
+            data.embedment_depth_in
+            or recommended.embedment_in
+            or post_obj.footing_embedment_in
+            or 30.0
         )
-        _default_dia = post_obj.footing_diameter_in or 12.0
-        footing_dia_in = data.footing_diameter_in or (
-            recommended.footing_diameter_in if recommended else _default_dia
+        footing_dia_in: float = (
+            data.footing_diameter_in
+            or recommended.footing_diameter_in
+            or post_obj.footing_diameter_in
+            or 12.0
         )
 
         try:
             fc = compute_footing_check(
-                load_per_post_lb=load_per_post_lb,
+                load_per_post_lb=post_load_lb,
                 height_above_grade_ft=data.height_total_ft,
                 footing_diameter_in=footing_dia_in,
                 embedment_depth_in=embed_in,
                 soil_class=data.soil_type or "default",
+                lever_arm_factor=lever_arm_factor,
             )
             footing_result = FootingResult(
                 overturning_moment_ft_lb=fc.overturning_moment_ft_lb,
@@ -314,22 +377,26 @@ def _compute_block(
                 footing_diameter_in=fc.footing_diameter_in,
                 soil_label=fc.soil_label,
                 concrete_volume_cf=fc.concrete_volume_cf,
+                utilization=fc.utilization,
+                asd_load_lb=fc.asd_load_lb,
             )
             if not fc.footing_ok:
                 warnings_list.append(
-                    f"Footing SF = {fc.safety_factor:.2f} (need >= 1.50). "
-                    f"Min embedment: {fc.min_embedment_ft:.1f} ft "
-                    f"({fc.min_embedment_ft * 12:.0f} in)."
+                    f"{role.capitalize()} footing embedment "
+                    f"{fc.actual_embedment_ft:.2f} ft is less than the IBC "
+                    f"1807.3.2.1 required {fc.min_embedment_ft:.2f} ft "
+                    f"({fc.min_embedment_ft * 12:.0f} in) for "
+                    f"{fc.soil_label}."
                 )
         except Exception:
             logger.debug("Footing check skipped for %s", effective_key, exc_info=True)
 
-        # Deflection check (serviceability)
+        # ── Deflection check (serviceability, 0.6W) ─────────────────
         try:
             defl_in, defl_allow_in, defl_ok = compute_deflection_check(
                 post_key=effective_key,
                 height_ft=data.height_total_ft,
-                load_per_post_lb=load_per_post_lb,
+                load_per_post_lb=post_load_lb,
             )
             defl_ratio = round(defl_in / defl_allow_in, 3) if defl_allow_in > 0 else 0.0
             deflection_result = DeflectionResult(
@@ -341,7 +408,7 @@ def _compute_block(
             if not defl_ok:
                 warnings_list.append(
                     f"Deflection {defl_in:.2f} in exceeds L/60 limit of "
-                    f"{defl_allow_in:.2f} in. Consider a stiffer post."
+                    f"{defl_allow_in:.2f} in at service wind. Consider a stiffer post."
                 )
         except Exception:
             logger.debug("Deflection check skipped for %s", effective_key, exc_info=True)
@@ -366,13 +433,15 @@ def _compute_block(
         elif spacing_ratio > 0.85:
             status = "YELLOW"
 
-    # Terminal bending check (overrides spacing if worse)
+    # Terminal bending check (overrides spacing if worse).
+    # Line post bending is advisory: line posts are restrained by the
+    # top rail / fabric continuity, so the pure cantilever model is
+    # conservative for them.
     if role == "terminal" and moment_ratio is not None:
         if moment_ratio > 1.0:
             status = "RED"
             warnings_list.append(
-                "Terminal bending exceeds capacity; "
-                "increase post size or reduce spacing."
+                "Terminal bending exceeds capacity; increase post size or reduce spacing."
             )
         elif moment_ratio > 0.80 and status != "RED":
             status = "YELLOW"
@@ -386,8 +455,12 @@ def _compute_block(
         post_label=recommended.post_label if recommended else None,
         recommended=recommended,
         warnings=warnings_list,
-        assumptions=_assumptions(data),
+        assumptions=assumptions,
+        pressure_psf=round(zone_pressure_psf, 2),
+        tributary_width_ft=round(tributary_width_ft, 2),
+        post_load_lb=round(post_load_lb, 1),
         max_spacing_ft=max_spacing_ft,
+        max_spacing_source=max_spacing_source,
         M_demand_ft_lb=round(M_demand_lb_in / 12.0, 1) if M_demand_lb_in is not None else None,
         M_allow_ft_lb=round(M_allow_lb_in / 12.0, 1) if M_allow_lb_in is not None else None,
         moment_ok=moment_ok,
@@ -402,7 +475,10 @@ def _compute_block(
 def calculate(data: EstimateInput) -> EstimateOutput:
     """Calculate bay-level loads with separate line and terminal post results.
 
-    Uses ASCE 7-22 velocity pressure and force coefficients.
+    Uses ASCE 7-22 velocity pressure and force coefficients with
+    correct tributary widths: a line post in a continuous run carries
+    one full bay; an end/terminal post carries half a bay at the Case
+    C end-zone pressure when the fence is mostly solid.
     """
     # Resolve fence solidity
     fence_info = ASCE_FENCE_TYPES.get(data.fence_type)
@@ -423,12 +499,19 @@ def calculate(data: EstimateInput) -> EstimateOutput:
         kzt=kzt,
         fence_type=data.fence_type,
         aspect_ratio_bs=aspect_ratio_bs,
+        ground_elevation_ft=data.ground_elevation_ft,
     )
     pressure_psf = dp.design_pressure_psf
+    end_pressure_psf = dp.design_pressure_end_psf or pressure_psf
 
     area = data.area_per_bay_ft2
     total_load_lb = round(pressure_psf * area, 2)
-    load_per_post_lb = round(total_load_lb / 2, 2)
+
+    # Tributary loads (strength level)
+    line_load_lb = round(pressure_psf * data.height_total_ft * data.post_spacing_ft, 2)
+    terminal_load_lb = round(
+        end_pressure_psf * data.height_total_ft * data.post_spacing_ft / 2.0, 2
+    )
 
     # Resolve post_key from legacy post_size if needed.
     # Treat "auto" / "recommended" as no override (auto-select by capacity).
@@ -447,41 +530,58 @@ def calculate(data: EstimateInput) -> EstimateOutput:
         asce7_edition=dp.asce7_edition,
         kz=dp.kz,
         kzt=dp.kzt,
+        ke=dp.ke,
         kd=dp.kd,
         g=dp.g,
         cf_solid=dp.cf_solid,
+        porosity_reduction=dp.porosity_reduction,
         cf=dp.cf,
+        cf_end=dp.cf_end,
         solidity=dp.solidity,
         fence_type=dp.fence_type,
         qz_psf=dp.qz_psf,
+        lever_arm_factor=dp.lever_arm_factor,
+        asd_wind_factor=dp.asd_wind_factor,
     )
 
     shared = SharedResult(
         pressure_psf=pressure_psf,
+        end_zone_pressure_psf=dp.design_pressure_end_psf,
         area_per_bay_ft2=round(area, 2),
         total_load_lb=total_load_lb,
-        load_per_post_lb=load_per_post_lb,
+        load_per_post_lb=line_load_lb,
+        line_post_load_lb=line_load_lb,
+        terminal_post_load_lb=terminal_load_lb,
         design_params=design_params,
     )
+
+    shared_warnings = _build_warnings(data, pressure_psf, line_load_lb)
+    assumptions = _assumptions(data, dp)
 
     line_block = _compute_block(
         role="line",
         post_key=line_post_key,
-        load_per_post_lb=load_per_post_lb,
+        post_load_lb=line_load_lb,
+        zone_pressure_psf=pressure_psf,
+        tributary_width_ft=data.post_spacing_ft,
+        tributary_fraction=1.0,
+        lever_arm_factor=dp.lever_arm_factor,
         data=data,
-        pressure_psf=pressure_psf,
-        area=area,
-        total_load_lb=total_load_lb,
+        shared_warnings=shared_warnings,
+        assumptions=assumptions,
     )
 
     terminal_block = _compute_block(
         role="terminal",
         post_key=terminal_post_key,
-        load_per_post_lb=load_per_post_lb,
+        post_load_lb=terminal_load_lb,
+        zone_pressure_psf=end_pressure_psf,
+        tributary_width_ft=data.post_spacing_ft / 2.0,
+        tributary_fraction=0.5,
+        lever_arm_factor=dp.lever_arm_factor,
         data=data,
-        pressure_psf=pressure_psf,
-        area=area,
-        total_load_lb=total_load_lb,
+        shared_warnings=shared_warnings,
+        assumptions=assumptions,
     )
 
     overall_status = "GREEN"
@@ -570,6 +670,7 @@ def calculate_project(project: ProjectInput) -> ProjectOutput:
             fence_type=seg.fence_type,
             risk_category=project.risk_category,
             kzt=project.kzt,
+            ground_elevation_ft=project.ground_elevation_ft,
             soil_type=project.soil_type,
             embedment_depth_in=project.embedment_depth_in,
             footing_diameter_in=project.footing_diameter_in,
@@ -582,11 +683,13 @@ def calculate_project(project: ProjectInput) -> ProjectOutput:
         )
         est = calculate(inp)
 
-        segment_outputs.append(SegmentOutput(
-            label=seg.label,
-            estimate=est,
-            quantities=est.quantities,
-        ))
+        segment_outputs.append(
+            SegmentOutput(
+                label=seg.label,
+                estimate=est,
+                quantities=est.quantities,
+            )
+        )
 
         # Aggregate status
         if est.overall_status == "RED":
@@ -639,12 +742,6 @@ def _recommend_member_with_override(
     .. deprecated:: 0.2.0
         Internal function retained for backward compatibility only.
         New code should use :func:`_compute_block` which handles post selection.
-
-    - If no override is given, fall back to the capacity-based auto selector.
-    - If an override is given and recognized in POST_TYPES:
-        * keep that post size,
-        * use its footing from the catalog,
-        * and let spacing checks / warnings handle overloads.
     """
     # Explicit post_key wins, regardless of post_size_override
     if post_key and post_key in POST_TYPES:
@@ -668,74 +765,97 @@ def _build_warnings(data: EstimateInput, pressure: float, load_per_post: float) 
     warnings: list[str] = []
     if data.height_total_ft > 12:
         warnings.append("Fence height exceeds common tabulated limits; PE review recommended.")
-    if data.wind_speed_mph > 150:
-        warnings.append("Wind speed beyond standard tables; verify with local code official.")
+    if data.wind_speed_mph > 180:
+        warnings.append("Wind speed beyond standard map range; verify with local code official.")
     if pressure > 60:
         warnings.append("Calculated pressure is very high; check exposure and risk category.")
-    if load_per_post > 2000:
-        warnings.append("Post load exceeds simplified recommendations.")
+    if load_per_post > 4000:
+        warnings.append("Post load exceeds simplified recommendations; PE review recommended.")
     return warnings
 
 
-def _assumptions(data: EstimateInput) -> list[str]:
+def _assumptions(data: EstimateInput, dp: DesignPressureResult) -> list[str]:
     fence_info = ASCE_FENCE_TYPES.get(data.fence_type)
     solidity = fence_info.solidity if fence_info else 1.0
     fence_label = fence_info.label if fence_info else data.fence_type
 
     aspect_ratio_bs = data.aspect_ratio_bs
-    kzt = data.kzt if data.kzt else 1.0
-    dp = compute_design_pressure(
-        wind_speed_mph=data.wind_speed_mph,
-        height_ft=data.height_total_ft,
-        exposure=data.exposure,
-        solidity=solidity,
-        kzt=kzt,
-        fence_type=data.fence_type,
-        aspect_ratio_bs=aspect_ratio_bs,
-    )
 
     bs_note = (
         f"B/s = {aspect_ratio_bs:.1f} "
         f"(fence length {data.fence_length_ft:.0f} ft / "
         f"height {data.height_total_ft} ft)"
         if aspect_ratio_bs is not None
-        else "B/s >= 20 assumed (long run; fence length not specified)"
+        else "B/s >= 10 assumed (long run; fence length not specified)"
     )
 
     kzt_note = (
         f"Kzt = {dp.kzt} (user-specified topographic factor, Section 26.8)."
-        if kzt > 1.0
+        if dp.kzt > 1.0
         else f"Kzt = {dp.kzt} (flat terrain assumed)."
+    )
+
+    ke_note = (
+        f"Ke = {dp.ke} (ground elevation {data.ground_elevation_ft:.0f} ft, Table 26.9-1)."
+        if data.ground_elevation_ft
+        else "Ke = 1.0 (sea level / conservative default, Table 26.9-1)."
     )
 
     assumptions = [
         f"Design wind speed V = {data.wind_speed_mph} mph "
-        f"(3-sec gust at 33 ft) for Risk Category {data.risk_category}, "
-        "entered by user from ASCE 7 wind maps or project drawings.",
+        f"(3-sec gust at 33 ft, strength level) for Risk Category "
+        f"{data.risk_category}, from the ASCE 7-22 wind maps or project "
+        "drawings.",
         f"Velocity pressure per ASCE 7-22 Eq. 26.10-1: "
-        f"qz = 0.00256 x Kz x Kzt x Kd x V^2 = {dp.qz_psf:.2f} psf.",
+        f"qz = 0.00256 x Kz x Kzt x Ke x V^2 = {dp.qz_psf:.2f} psf.",
         f"Kz = {dp.kz:.3f} (Exposure {data.exposure}, "
-        f"h = {data.height_total_ft} ft, Table 26.10-1).",
-        f"Kd = {dp.kd} (fences/signs, Table 26.6-1).",
+        f"h = {data.height_total_ft} ft, Table 26.10-1 with ASCE 7-22 "
+        "terrain constants).",
         kzt_note,
-        f"G = {dp.g} (rigid structure gust-effect factor, Section 26.11).",
-        f"Cf = {dp.cf:.3f} ({fence_label}, "
-        f"solidity = {solidity:.2f}, {bs_note}, "
-        "Figure 29.3-1).",
-        "Uniform pressure distribution assumed across the bay.",
-        "Post tributary load = total bay load / 2.",
-        "Bending demand: M = P x (H/2), uniform load resultant at mid-height.",
-        "Allowable bending: M_allow = Fy x S / omega, "
-        "omega = 1.67 (ASD, AISC F1).",
-        "Deflection check: delta_max = P*L^3 / (8*E*I), limit L/60.",
-        "Footing check per IBC 1807.3: triangular soil pressure, SF >= 1.5.",
-        "Pipe posts per ASTM F1083 Group IC (commercial chain-link). "
-        "Fy = 50 ksi.",
-        "Terminal posts modeled as cantilevers fixed at grade; "
-        "line posts restrained by top rail and fabric (advisory check).",
-        "Status: GREEN (<85% utilization), "
-        "YELLOW (85-100%), RED (>100%).",
+        ke_note,
+        f"Design pressure p = qz x G x Cf x Kd; G = {dp.g} (rigid, "
+        f"Section 26.11), Kd = {dp.kd} (Table 26.6-1, applied in the "
+        "force equation per ASCE 7-22).",
+        f"Cf = {dp.cf_solid:.3f} (Fig. 29.3-1 Case A, s/h = 1, {bs_note}) "
+        f"x porosity reduction {dp.porosity_reduction:.3f} "
+        f"(Note 2: 1 - (1 - eps)^1.5, eps = {solidity:.2f} for "
+        f"{fence_label}) = {dp.cf:.3f}.",
     ]
+
+    if dp.cf_end is not None:
+        assumptions.append(
+            f"Case C end-zone Cf = {dp.cf_end:.3f} applied within one fence "
+            "height of free ends/corners (Fig. 29.3-1, Note 4 reduction "
+            "1.8 - s/h); governs terminal and corner posts."
+        )
+
+    assumptions.extend(
+        [
+            "Tributary widths: line post = one full bay (spacing s); "
+            "end/terminal post = s/2 at the end-zone pressure.",
+            f"Wind resultant applied at {dp.lever_arm_factor:.2f} x height "
+            "above grade"
+            + (
+                " (0.55h for mostly-solid fences per Fig. 29.3-1 commentary)."
+                if dp.lever_arm_factor > 0.5
+                else " (uniform pressure on open fence)."
+            ),
+            "Bending check (ASD): M_a = 0.6W demand vs Mn/1.67; Mn per "
+            "AISC 360 F8 (plastic capacity Fy x Z for compact pipe).",
+            "Deflection check at 0.42W (10-yr MRI serviceability wind per "
+            "ASCE 7-22 CC.2.2): delta = P L^3 / (8 E I), limit L/60.",
+            "Footing per IBC 1807.3.2.1 (nonconstrained pier): S1 evaluated "
+            "at d/3, isolated-pole 2x lateral bearing (IBC 1806.3.4), "
+            "0.6W ASD load.",
+            "Pipe posts per ASTM F1083 Group IC (Fy = 50 ksi); SS20 per "
+            "ASTM F1043 Group IA (Fy = 30 ksi). C-shape section properties "
+            "are computed (approximate, conservative).",
+            "Terminal posts modeled as cantilevers fixed at grade; "
+            "line posts restrained by top rail and fabric (bending check "
+            "advisory for line posts).",
+            "Status: GREEN (<85% utilization), YELLOW (85-100%), RED (>100%).",
+        ]
+    )
     return assumptions
 
 

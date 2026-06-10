@@ -35,6 +35,9 @@
   <input type="hidden" name="risk_category" value="{{ data.risk_category }}" />
   <input type="hidden" name="wind_speed_mph" value="{{ data.wind_speed_mph }}" />
   <input type="hidden" name="exposure" value="{{ data.exposure }}" />
+  <input type="hidden" name="kzt" value="{{ data.kzt or '1.0' }}" />
+  <input type="hidden" name="ground_elevation_ft" value="{{ data.ground_elevation_ft or '' }}" />
+  <input type="hidden" name="soil_type" value="{{ data.soil_type or 'default' }}" />
 
   <div class="card">
     <div class="card-header">
